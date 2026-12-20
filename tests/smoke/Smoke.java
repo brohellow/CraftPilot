@@ -1,0 +1,82 @@
+package cn.craftpilot;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.world.level.*;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.Difficulty;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.item.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
+public class Smoke {
+    static int step,tick,wait;
+    static Vec3 initial;static BlockPos base;
+    static String message="";
+    public static void run(Minecraft m){
+        if(!Boolean.getBoolean("pilot.sandbox") || !m.gameDirectory.getAbsolutePath().contains("pilot-sandbox-"))return;
+        tick++;
+        if(tick%100==0 || !message.equals(Pilot.status)){
+            message=Pilot.status;
+            System.out.println("SMOKE tick="+tick+" step="+step+" focus="+m.isWindowActive()+" screen="+(m.gui.screen()==null?"game":m.gui.screen().getClass().getSimpleName())+" status="+message);
+        }
+        if(tick>2400){System.out.println("SMOKE TIMEOUT");m.stop();return;}
+        if(step==0 && m.gui.screen() instanceof TitleScreen && m.gui.overlay()==null){
+            step++;
+            var s=new LevelSettings("Pilot Test",GameType.CREATIVE,new LevelSettings.DifficultySettings(Difficulty.PEACEFUL,false,false),true,WorldDataConfiguration.DEFAULT);
+            m.createWorldOpenFlows().createFreshLevel("PilotTest",s,new WorldOptions(24128L,false,false),
+               access->access.lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(WorldPresets.FLAT).value().createWorldDimensions(),m.gui.screen());
+            return;
+        }
+        if(m.player==null || m.level==null || step==0)return;
+        var p=m.player;
+        if(wait>0){wait--;return;}
+        if(step==2 && m.gui.screen() instanceof Panel){m.gui.setScreen(null);step++;wait=6;return;}
+        if(m.gui.screen()!=null || m.gui.overlay()!=null || !p.onGround() || Pilot.active())return;
+        switch(step){
+            case 1 -> {m.gui.setScreen(new Panel());step++;wait=6;}
+            case 3 -> {initial=p.position();Pilot.start(m,"请在平地向前走 10 ticks，只走一次，完成后结束任务。",true);step++;wait=18;}
+            case 4 -> {
+                System.out.println("SMOKE moved="+initial.distanceTo(p.position()));
+                var stack=new ItemStack(Items.OAK_PLANKS,64);
+                p.getInventory().setSelectedSlot(0);p.getInventory().setItem(0,stack);
+                m.gameMode.handleCreativeModeItemAdd(stack,36);step++;wait=12;
+            }
+            case 5 -> {base=p.blockPosition();System.out.println("SMOKE start="+p.position());Pilot.start(m,"用手持的橡木板在这里建一间 5×5 小屋。",true);step++;wait=10;}
+            case 6 -> {step++;wait=25;}
+            case 7 -> {
+                int count=0;for(var a:Action.hut()){
+                    BlockPos q=base.offset(a.a(),a.b(),a.c());
+                    if(m.level.getBlockState(q).is(Blocks.OAK_PLANKS))count++;
+                    else if(count>0){System.out.println("SMOKE firstMissing="+a);break;}
+                }
+                System.out.println("SMOKE count="+count+" status="+Pilot.status);step++;
+                var server=m.getSingleplayerServer();
+                server.execute(()->{
+                    server.overworld().setBlockAndUpdate(base.east(),Blocks.OAK_LOG.defaultBlockState());
+                    server.getPlayerList().getPlayers().getFirst().setGameMode(GameType.SURVIVAL);
+                });
+                wait=25;
+            }
+            case 8 -> {
+                System.out.println("SMOKE survival="+!p.isCreative()+" before="+Pilot.block(m,base.east()));
+                Pilot.start(m,"请只采集一次，挖掉东边紧挨着我的这块橡木原木，使用 mine，坐标 x=1 y=0 z=0。",true);
+                step++;wait=10;
+            }
+            case 9 -> {
+                System.out.println("SMOKE after="+Pilot.block(m,base.east())+" status="+Pilot.status);
+                step++;var server=m.getSingleplayerServer();server.execute(()->server.overworld().setBlockAndUpdate(base.west(),Blocks.OAK_LOG.defaultBlockState()));wait=20;
+            }
+            case 10 -> {
+                Pilot.start(m,Pilot.EXPLORE,true);step++;wait=12;
+            }
+            case 11 -> {
+                System.out.println("SMOKE exploration="+Pilot.block(m,base.west())+" status="+Pilot.status);
+                step++;m.stop();
+            }
+        }
+    }
+}
+
+
