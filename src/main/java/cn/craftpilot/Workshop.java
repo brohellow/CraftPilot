@@ -1,0 +1,349 @@
+package cn.craftpilot;
+
+import com.google.gson.JsonParser;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.inventory.CraftingScreen;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.inventory.*;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.*;
+
+/**
+ * Client only. One crafting operation at a time, including its prerequisites.
+ * Coordinates are real menu slot indices. A click sequence never spans a tick
+ * with items on the cursor, and the server's result must match before taking it.
+ */
+final class Workshop {
+    private static final String TABLE="crafting_table";
+    private static final Set<String> WOOD=Set.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry","pale_oak","crimson","warped");
+    private static final Map<String,String> TOOL_SHAPES=Map.of(
+        "pickaxe","MMM/ S / S ", "axe","MM/MS/ S", "hoe","MM/ S/ S", "sword","M/M/S", "shovel","M/S/S");
+    private static final Map<String,String> MATERIALS=Map.of(
+        "wooden","planks","stone","stone_material","iron","iron_ingot","diamond","diamond","golden","gold_ingot","copper","copper_ingot");
+    private static final Map<String,Optional<Recipe>> BUILDING_RECIPES=new ConcurrentHashMap<>();
+    private record Recipe(String output,String material,String shape) {
+        boolean bench(){String[] rows=shape.split("/");return rows.length>2 || rows[0].length()>2;}
+        int need(char token){return (int)shape.chars().filter(c->c==token).count();}
+    }
+    private record Cell(int index,String item){}
+    private static String clean(String item){
+        if(item==null)throw new IllegalStateException("未指定物品");
+        String id=item.strip().toLowerCase(Locale.ROOT).replaceFirst("^minecraft:","");
+        if(!id.matches("[a-z0-9_]{1,64}"))throw new IllegalStateException("物品名称无效");
+        return id;
+    }
+    private static Recipe recipe(String id){
+        if(id.equals("planks"))return new Recipe(id,"log","M");
+        if(id.endsWith("_planks")){
+            String species=id.substring(0,id.length()-7);
+            if(WOOD.contains(species))return new Recipe(id,species+(Set.of("crimson","warped").contains(species)?"_stem":"_log"),"M");
+        }
+        var direct=switch(id){
+            case "stick" -> new Recipe(id,"planks","M/M");
+            case TABLE -> new Recipe(id,"planks","MM/MM");
+            case "chest" -> new Recipe(id,"planks","MMM/M M/MMM");
+            case "furnace" -> new Recipe(id,"stone_material","MMM/M M/MMM");
+            case "torch" -> new Recipe(id,"fuel","M/S");
+            case "ladder" -> new Recipe(id,"stick","M M/MMM/M M");
+            case "bowl" -> new Recipe(id,"planks","M M/ M ");
+            case "bread" -> new Recipe(id,"wheat","MMM");
+            case "stone_bricks" -> new Recipe(id,"stone","MM/MM");
+            case "bricks" -> new Recipe(id,"brick","MM/MM");
+            case "sandstone" -> new Recipe(id,"sand","MM/MM");
+            case "glass_pane" -> new Recipe(id,"glass","MMM/MMM");
+            default -> null;
+        };
+        if(direct!=null)return direct;
+        String[] tool=id.split("_",2);
+        if(tool.length==2 && MATERIALS.containsKey(tool[0]) && TOOL_SHAPES.containsKey(tool[1]))
+            return new Recipe(id,MATERIALS.get(tool[0]),TOOL_SHAPES.get(tool[1]));
+        return BUILDING_RECIPES.computeIfAbsent(id,Workshop::readBuildingRecipe).orElse(null);
+    }
+    /** Use the installed game's geometry for building recipes such as fences, signs and stairs.
+     * Only plain, single-material patterns with optional sticks are valid here. */
+    private static Optional<Recipe> readBuildingRecipe(String id){
+        if(!id.matches("[a-z_]+_(stairs|slab|wall|door|trapdoor|gate|sign|fence|button|pressure_plate|carpet|boat|shelf)"))
+            return Optional.empty();
+        try(var in=Workshop.class.getResourceAsStream("/data/minecraft/recipe/"+id+".json")){
+            if(in==null)return Optional.empty();
+            var json=JsonParser.parseReader(new InputStreamReader(in,StandardCharsets.UTF_8)).getAsJsonObject();
+            if(!json.get("type").getAsString().equals("minecraft:crafting_shaped")
+                || !json.getAsJsonObject("result").get("id").getAsString().equals("minecraft:"+id))return Optional.empty();
+            String material=null;
+            var symbols=new HashMap<Character,Character>();
+            symbols.put(' ',' ');
+            for(var key:json.getAsJsonObject("key").entrySet()){
+                if(!key.getValue().isJsonPrimitive() || key.getKey().length()!=1)return Optional.empty();
+                String value=key.getValue().getAsString().replaceFirst("^minecraft:","");
+                if(value.equals("stick"))symbols.put(key.getKey().charAt(0),'S');
+                else{
+                    if(!value.matches("[a-z_]+_planks|[a-z_]+_wool|cobblestone|cobbled_deepslate|blackstone|stone|stone_bricks|bricks|sandstone|smooth_stone|deepslate_tiles|deepslate_bricks|polished_blackstone"))
+                        return Optional.empty();
+                    if(material!=null && !material.equals(value))return Optional.empty();
+                    material=value;
+                    symbols.put(key.getKey().charAt(0),'M');
+                }
+            }
+            var rows=json.getAsJsonArray("pattern");
+            if(material==null || rows.isEmpty() || rows.size()>3)return Optional.empty();
+            var shape=new StringJoiner("/");
+            for(var row:rows){
+                String pattern=row.getAsString();
+                if(pattern.isEmpty() || pattern.length()>3 || pattern.length()!=rows.get(0).getAsString().length())return Optional.empty();
+                var line=new StringBuilder();
+                for(char token:pattern.toCharArray()){
+                    if(!symbols.containsKey(token))return Optional.empty();
+                    line.append(symbols.get(token));
+                }
+                shape.add(line.toString());
+            }
+            return Optional.of(new Recipe(id,material,shape.toString()));
+        }catch(Exception invalid){return Optional.empty();}
+    }
+    static boolean supports(String item){
+        try{return recipe(clean(item))!=null;}catch(IllegalStateException e){return false;}
+    }
+    private static boolean matches(ItemStack s,String id){
+        if(s.isEmpty())return false;
+        var name=BuiltInRegistries.ITEM.getKey(s.getItem());
+        if(!name.getNamespace().equals("minecraft"))return false;
+        String path=name.getPath();
+        return switch(id){
+            case "planks" -> path.endsWith("_planks");
+            case "log","logs" -> path.endsWith("_log")||path.equals("crimson_stem")||path.equals("warped_stem");
+            case "fuel" -> path.equals("coal")||path.equals("charcoal");
+            case "stone_material" -> path.equals("cobblestone")||path.equals("blackstone")||path.equals("cobbled_deepslate");
+            default -> path.equals(id);
+        };
+    }
+    static int count(Minecraft m,String item){
+        return quantity(m,clean(item),false);
+    }
+    private static int quantity(Minecraft m,String id,boolean ingredientsOnly){
+        var inv=m.player.getInventory();int n=0;
+        for(int i=0;i<36;i++){
+            ItemStack s=inv.getItem(i);
+            if(matches(s,id) && (!ingredientsOnly || plain(s)))n+=s.getCount();
+        }
+        return n;
+    }
+    private static boolean plain(ItemStack s){return s.getCustomName()==null && !s.isEnchanted();}
+    private static Slot find(Minecraft m,AbstractContainerMenu menu,String id,boolean plainOnly){
+        Slot best=null;
+        for(Slot slot:menu.slots){
+            if(slot.container!=m.player.getInventory() || slot.getContainerSlot()>=36 || !slot.mayPickup(m.player))continue;
+            var stack=slot.getItem();
+            if(!matches(stack,id) || (plainOnly && !plain(stack)))continue;
+            if(best==null || stack.getCount()<best.getItem().getCount())best=slot;
+        }
+        return best;
+    }
+    private static void click(Minecraft m,AbstractContainerMenu menu,int index,int button,ContainerInput type){
+        if(m.player.containerMenu!=menu || index<0 || index>=menu.slots.size())throw new IllegalStateException("容器已切换，停止操作");
+        m.gameMode.handleContainerInput(menu.containerId,index,button,type,m.player);
+    }
+    private final String target;
+    private final int amount,hotbar;
+    private String message="检查背包";
+    private AbstractCraftingMenu batchMenu;
+    private CraftingMenu owned;
+    private Recipe batch;
+    private final Deque<Cell> cells=new ArrayDeque<>();
+    private int ticks,delay,timeout,previous;
+    private boolean opening,placing,taken,equipping,closed;
+    private BlockPos tablePos;
+    Workshop(String item,int count){this(item,count,0);}
+    private Workshop(String item,int count,int slot){
+        target=clean(item);amount=count;hotbar=slot;
+        if(slot==0 && recipe(target)==null)throw new IllegalStateException("暂不支持这个配方："+target);
+        if(count<1 || count>256)throw new IllegalStateException("数量范围为 1 到 256");
+    }
+    static Workshop equip(String item,int slot){
+        if(slot<1||slot>9)throw new IllegalStateException("快捷栏编号应在 1 到 9 之间");
+        return new Workshop(item,1,slot);
+    }
+    String status(){return message;}
+    boolean ownsScreen(Minecraft m){
+        return m.player!=null && m.gui.screen() instanceof CraftingScreen screen
+            && screen.getMenu()==m.player.containerMenu && (opening || owned==screen.getMenu());
+    }
+    private static void ready(AbstractCraftingMenu menu){
+        if(!menu.getCarried().isEmpty())throw new IllegalStateException("请先放下鼠标上的物品");
+        if(menu.getInputGridSlots().stream().anyMatch(Slot::hasItem))throw new IllegalStateException("合成格已有物品，请先收回");
+    }
+    void cancel(Minecraft m){
+        closed=true;
+        if(m.player==null || m.gameMode==null)return;
+        if(ownsScreen(m)){m.player.closeContainer();return;}
+        // Return only the ingredients we placed in an originally empty 2x2 grid.
+        if(batchMenu==m.player.inventoryMenu && batchMenu==m.player.containerMenu && batchMenu.getCarried().isEmpty()){
+            for(Slot in:batchMenu.getInputGridSlots())if(in.hasItem())click(m,batchMenu,in.index,0,ContainerInput.QUICK_MOVE);
+        }
+    }
+    private boolean finish(Minecraft m){
+        message=hotbar==0?"合成完成，背包中有 "+count(m,target)+" 个 "+target:"已装备到第 "+hotbar+" 格";
+        cancel(m);return true;
+    }
+    private static void swap(Minecraft m,String id,int index,boolean plainOnly){
+        var menu=m.player.inventoryMenu;
+        ready(menu);
+        if(m.player.containerMenu!=menu)throw new IllegalStateException("请关闭其他容器");
+        Slot s=find(m,menu,id,plainOnly);
+        if(s==null)throw new IllegalStateException("背包缺少 "+id);
+        if(s.getContainerSlot()!=index)click(m,menu,s.index,index,ContainerInput.SWAP);
+        m.player.getInventory().setSelectedSlot(index);
+    }
+    private static Recipe nextRecipe(Minecraft m,String item){
+        Recipe r=recipe(item);
+        if(r==null)throw new IllegalStateException("缺少材料 "+item);
+        if(r.need('S')>quantity(m,"stick",true))return nextRecipe(m,"stick");
+        if(r.need('M')>quantity(m,r.material,true)){
+            if(recipe(r.material)!=null)return nextRecipe(m,r.material);
+            if(r.material.equals("log")||r.material.endsWith("_log")||r.material.endsWith("_stem"))
+                throw new IllegalStateException("缺少原木，请采集后继续合成 "+item);
+            throw new IllegalStateException("缺少材料 "+r.material+"，需要 "+r.need('M')+" 个");
+        }
+        return r;
+    }
+    private void startBatch(Minecraft m,AbstractCraftingMenu menu,Recipe r){
+        ready(menu);
+        if(m.player.getInventory().getFreeSlot()<0)throw new IllegalStateException("背包已满，请至少空出一格");
+        batchMenu=menu;batch=r;taken=false;cells.clear();
+        previous=count(m,r.output);timeout=0;
+        String[] rows=r.shape.split("/");
+        for(int y=0;y<rows.length;y++)for(int x=0;x<rows[y].length();x++){
+            char token=rows[y].charAt(x);
+            if(token==' ')continue;
+            Slot in=menu.getInputGridSlots().get(y*menu.getGridWidth()+x);
+            cells.add(new Cell(in.index,token=='M'?r.material:"stick"));
+        }
+        message=(r.bench()?"工作台合成 ":"背包合成 ")+r.output;
+    }
+    private void craft(Minecraft m){
+        if(m.player.containerMenu!=batchMenu)throw new IllegalStateException("合成界面已关闭");
+        if(!batchMenu.getCarried().isEmpty())throw new IllegalStateException("鼠标物品发生变化，暂停合成");
+        if(++timeout>100)throw new IllegalStateException("未收到合成结果："+batch.output);
+        if(taken){
+            if(count(m,batch.output)>previous && batchMenu.getInputGridSlots().stream().noneMatch(Slot::hasItem)){
+                batch=null;batchMenu=null;delay=2;
+            }
+            return;
+        }
+        if(!cells.isEmpty()){
+            Cell cell=cells.remove();
+            Slot source=find(m,batchMenu,cell.item,true);
+            if(source==null || batchMenu.getSlot(cell.index).hasItem())throw new IllegalStateException("合成材料已发生变化");
+            click(m,batchMenu,source.index,0,ContainerInput.PICKUP);
+            if(batchMenu.getCarried().isEmpty())throw new IllegalStateException("无法拿起材料");
+            click(m,batchMenu,cell.index,1,ContainerInput.PICKUP);
+            if(!batchMenu.getCarried().isEmpty())click(m,batchMenu,source.index,0,ContainerInput.PICKUP);
+            if(!matches(batchMenu.getSlot(cell.index).getItem(),cell.item) || !batchMenu.getCarried().isEmpty())
+                throw new IllegalStateException("合成格未正确放入材料");
+            delay=1;return;
+        }
+        Slot result=batchMenu.getResultSlot();
+        if(matches(result.getItem(),batch.output)){
+            click(m,batchMenu,result.index,0,ContainerInput.QUICK_MOVE);
+            taken=true;delay=4;
+        }
+    }
+
+    private static BlockHitResult trace(Minecraft m,BlockPos support,boolean top){
+        Vec3 eye=m.player.getEyePosition();
+        Vec3 point=Vec3.atCenterOf(support).add(0,top?0.499:0,0);
+        if(point.distanceTo(eye)>m.player.blockInteractionRange())return null;
+        BlockHitResult hit=m.level.clip(new ClipContext(eye,point,ClipContext.Block.OUTLINE,ClipContext.Fluid.NONE,m.player));
+        return hit.getType()==HitResult.Type.BLOCK && hit.getBlockPos().equals(support)
+            && (!top || hit.getDirection()==Direction.UP)?hit:null;
+    }
+    private static BlockHitResult table(Minecraft m){
+        for(BlockPos pos:BlockPos.withinManhattan(m.player.blockPosition(),4,3,4)){
+            if(!m.level.getBlockState(pos).is(Blocks.CRAFTING_TABLE))continue;
+            var hit=trace(m,pos,false);
+            if(hit!=null)return hit;
+        }
+        return null;
+    }
+    private static BlockHitResult freeSpot(Minecraft m){
+        var p=m.player;
+        for(BlockPos pos:BlockPos.withinManhattan(p.blockPosition(),2,0,2)){
+            if(!m.level.getBlockState(pos).isAir() || !m.level.getBlockState(pos.above()).isAir()
+                || p.getBoundingBox().intersects(new AABB(pos)) || !m.level.getEntities(p,new AABB(pos),e->e.isAlive()).isEmpty())continue;
+            var below=pos.below();var support=m.level.getBlockState(below);
+            if(!support.isFaceSturdy(m.level,below,Direction.UP) || support.hasBlockEntity())continue;
+            var hit=trace(m,below,true);
+            if(hit!=null)return hit;
+        }
+        throw new IllegalStateException("周围没有可放工作台的空地");
+    }
+    private static void use(Minecraft m,BlockHitResult hit){
+        var p=m.player;Vec3 d=hit.getLocation().subtract(p.getEyePosition());
+        p.setYRot((float)Math.toDegrees(Math.atan2(-d.x,d.z)));
+        p.setXRot((float)-Math.toDegrees(Math.atan2(d.y,Math.hypot(d.x,d.z))));
+        var result=m.gameMode.useItemOn(p,InteractionHand.MAIN_HAND,hit);
+        if(!result.consumesAction())throw new IllegalStateException("工作台交互被拒绝");
+        p.swing(InteractionHand.MAIN_HAND);
+    }
+    boolean tick(Minecraft m){
+        if(closed)throw new IllegalStateException("合成任务已关闭");
+        var p=m.player;
+        if(p==null || m.level==null || m.gameMode==null)throw new IllegalStateException("世界已关闭");
+        if(++ticks>9000)throw new IllegalStateException("合成超时");
+        if(m.gui.screen()!=null && !ownsScreen(m))throw new IllegalStateException("其他界面已打开");
+        if(owned!=null && p.containerMenu!=owned)throw new IllegalStateException("工作台已关闭");
+        if(delay>0){delay--;return false;}
+        if(opening){
+            if(ownsScreen(m) && p.containerMenu instanceof CraftingMenu menu){
+                owned=menu;opening=false;delay=3;return false;
+            }
+            if(++timeout>60)throw new IllegalStateException("未能打开工作台");
+            return false;
+        }
+        if(placing){
+            if(m.level.getBlockState(tablePos).is(Blocks.CRAFTING_TABLE)){placing=false;delay=2;return false;}
+            if(++timeout>40)throw new IllegalStateException("工作台放置未生效");
+            return false;
+        }
+        if(batch!=null){craft(m);return false;}
+        if(p.containerMenu!=p.inventoryMenu && p.containerMenu!=owned)throw new IllegalStateException("请先关闭容器");
+        if(hotbar!=0){
+            if(!equipping){
+                message="移动到快捷栏第 "+hotbar+" 格";
+                swap(m,target,hotbar-1,false);equipping=true;delay=4;return false;
+            }
+            if(!matches(p.getMainHandItem(),target))throw new IllegalStateException("快捷栏交换未生效");
+            return finish(m);
+        }
+        if(count(m,target)>=amount)return finish(m);
+        if(recipe(target).bench() && owned==null){
+            var existing=table(m);
+            if(existing!=null){
+                if(p.isShiftKeyDown())throw new IllegalStateException("请松开潜行键");
+                message="打开工作台";use(m,existing);opening=true;timeout=0;return false;
+            }
+            if(quantity(m,TABLE,true)==0){
+                startBatch(m,p.inventoryMenu,nextRecipe(m,TABLE));return false;
+            }
+            if(!matches(p.getMainHandItem(),TABLE) || !plain(p.getMainHandItem())){
+                int free=p.getInventory().getFreeSlot();
+                swap(m,TABLE,free>=0 && free<9?free:p.getInventory().getSelectedSlot(),true);
+                message="取出工作台";delay=3;return false;
+            }
+            if(!p.onGround())throw new IllegalStateException("请先站稳再放置工作台");
+            var top=freeSpot(m);tablePos=top.getBlockPos().above();
+            message="放置工作台";use(m,top);placing=true;timeout=0;delay=4;
+            return false;
+        }
+        startBatch(m,owned!=null?owned:p.inventoryMenu,nextRecipe(m,target));
+        return false;
+    }
+}

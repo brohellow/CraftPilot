@@ -26,9 +26,10 @@ public final class Pilot {
     private static boolean k,j;
     private static LocalPlayer last;
     private static Task task;
+    static Mission job;
     private static final Gson JSON=new Gson();
-    public static boolean mining(){return task!=null && task.mining!=null;}
-    static boolean active(){return task!=null;}
+    public static boolean mining(){return (task!=null && task.mining!=null)||(job!=null&&job.mining());}
+    static boolean active(){return task!=null||job!=null;}
     public static void tick(Minecraft m) {
         try {
             if(last!=m.player){
@@ -39,30 +40,38 @@ public final class Pilot {
             if(m.player==null || m.level==null || m.gameMode==null){stop(m,"已离开世界");return;}
             boolean open=InputConstants.isKeyDown(m.getWindow(),75), brake=InputConstants.isKeyDown(m.getWindow(),74);
             boolean pressed=open&&!k,halt=brake&&!j;k=open;j=brake;
-            if(halt || m.gui.screen()!=null || m.gui.overlay()!=null || !m.isWindowActive() || m.isPaused()
+            if(halt || (m.gui.screen()!=null && (job==null||!job.ownsScreen(m))) || m.gui.overlay()!=null || !m.isWindowActive() || m.isPaused()
                 || !m.player.isAlive() || m.player.isSpectator() || m.player.isPassenger() || m.player.isOnFire()
                 || m.player.isInLava() || m.player.getHealth()<=6 || (task!=null && (task.world!=m.level || m.player.getHealth()<task.hp))){
-                stop(m,"任务已停止");return;
+                stop(m,halt?"已急停":!m.isWindowActive()?"游戏窗口已切出，任务暂停":m.gui.screen()!=null?"打开界面，任务暂停":m.isPaused()?"游戏已暂停":"角色状态变化，任务暂停");return;
             }
             if(pressed){
                 stop(m,"已停止");load();m.gui.setScreen(new Panel());return;
             }
-            if(task!=null)task.advance(m);
+            if(job!=null){
+                String done=job.tick(m);
+                if(done!=null)stop(m,done);
+            }else if(task!=null)task.advance(m);
         } catch(Exception ex) {
-            stop(m,"操作失败，已停机");LOG.warning("tick: "+ex.getClass().getSimpleName());
+            String msg=ex instanceof IllegalStateException&&ex.getMessage()!=null ? ex.getMessage():"操作失败，已停机";
+            stop(m,msg);LOG.warning("tick: "+ex.getClass().getSimpleName()+" / "+msg);
         }
     }
     static void load(){
         try{
             var dir=FabricLoader.getInstance().getConfigDir();
             brain=Brain.load(dir.resolve("craftpilot.json"));
-            if(memory==null)memory=new Experience(dir.resolve("craftpilot-memory.json"));
+            Journal.init();
+            if(memory==null)memory=new Experience(Journal.HOME.resolve("observations.json"));
         }
         catch(Exception e){brain=null;}
     }
     static void start(Minecraft m,String goal,boolean ai) {
         stop(m,"更换任务");
         if(m.player==null || m.level==null || goal.isBlank() || (ai && brain==null))return;
+        if(!Directive.local(goal).isEmpty() || (ai && !goal.equals(EXPLORE) && (Directive.building(goal) || goal.matches("(?is).*(木镐|寻路|合成|从零|白手起家|采集.*原木.*制作|做一把|制作|装备|快捷栏|工作台|前往|绕过|导航|背包|走到|换到|pickaxe|craft|equip|navigate|go to).*")))){
+            mission(m,goal,ai,false);return;
+        }
         task=new Task(m,goal,ai);
         if(!ai) {
             Action a=Action.local(goal);
@@ -70,11 +79,30 @@ public final class Pilot {
             task.begin(m,a);
         }
     }
-    private static void notice(Minecraft m,String s){
+    static void mission(Minecraft m,String goal,boolean ai,boolean design){
+        stop(m,"更换任务");
+        try{
+            var j=new Mission(m,goal);j.prepare(m,design,ai);job=j;
+        }catch(Exception ex){notice(m,ex instanceof IllegalStateException?ex.getMessage():"任务启动失败");}
+    }
+    static void resume(Minecraft m){
+        stop(m,"切换任务");
+        try{job=Mission.resume(m);}catch(Exception ex){notice(m,ex.getMessage());}
+    }
+    static void construct(Minecraft m,Site site){
+        stop(m,"启动建筑");
+        try{var j=new Mission(m,site.data.request());j.construct(m,site);job=j;}
+        catch(Exception e){notice(m,e.getMessage());}
+    }
+    static void notice(Minecraft m,String s){
         status=s;
         if(m.player!=null)m.player.sendOverlayMessage(Component.literal("方舟  ·  "+s));
     }
     static void stop(Minecraft m,String s){
+        if(job!=null){
+            Mission old=job;job=null;
+            try{old.close(m,s);}finally{notice(m,s);}
+        }
         if(task==null)return;
         Task old=task;task=null;old.release();
         if(old.mining!=null && m.gameMode!=null)m.gameMode.stopDestroyBlock();
@@ -331,7 +359,3 @@ public final class Pilot {
         }
     }
 }
-
-
-
-

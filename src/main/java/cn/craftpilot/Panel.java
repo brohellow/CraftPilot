@@ -7,46 +7,57 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
 import java.net.URI;
 
-
 final class Panel extends Screen {
-    EditBox input;
-    String info;
+    private EditBox input;
+    private String info;
+    private Site site;
+    private static String previous="";
     Panel(){super(Component.literal("方舟助手"));}
     private Button button(String text,int x,int y,int w,Runnable click) {
         return addRenderableWidget(Button.builder(Component.literal(text),b->click.run()).bounds(x,y,w,20).build());
     }
     protected void init(){
-        int x=width/2-140,y=height/2-40;
-        String old=input==null?"":input.getValue();
-        input=addRenderableWidget(new EditBox(font,x,y,280,20,Component.literal("任务")));
-        input.setMaxLength(240); input.setValue(old); input.setHint(Component.literal("输入任务，或点下方快捷口令"));
+        int x=width/2-144,y=height/2-67;
+        String old=input==null?previous:input.getValue();
+        input=addRenderableWidget(new EditBox(font,x,y,288,20,Component.literal("任务")));
+        input.setMaxLength(240);input.setValue(old);input.setHint(Component.literal("想做些什么？可以直接描述目标"));
         setInitialFocus(input);
-        button("前进",x,y+25,64,()->input.setValue("前进"));
-        button("右转",x+70,y+25,64,()->input.setValue("右转"));
-        button("自主探索",x+140,y+25,64,()->input.setValue(Pilot.EXPLORE));
-        button("建小屋",x+210,y+25,70,()->input.setValue("建小屋"));
-        button("本地执行",x,y+54,135,()->run(false));
-        button("发送给 AI",x+145,y+54,135,()->run(true)).active=Pilot.brain!=null;
-        info=Pilot.brain==null?"模型配置无效，请检查 craftpilot.json":"AI 目标  "+URI.create(Pilot.brain.endpoint()).getHost();
+        button("从零做木镐",x,y+24,93,()->preset("从零开始，先采集3块原木，然后制作一把木镐，最后把木镐装备到快捷栏第2格。"));
+        button("自主探索",x+97,y+24,91,()->preset(Pilot.EXPLORE));
+        button("建造皇宫",x+192,y+24,96,()->preset("给我造一座带中轴院落、红墙金顶的中式皇宫。"));
+        boolean ai=Pilot.brain!=null,solo=Sense.solo(minecraft);
+        button("本地执行",x,y+53,92,()->run(0));
+        button("AI 执行",x+96,y+53,92,()->run(1)).active=ai;
+        button("AI 建筑设计",x+192,y+53,96,()->run(2)).active=ai&&solo;
+        button("继续中断的任务",x,y+77,140,()->{onClose();Pilot.resume(minecraft);}).active=solo;
+        if(solo)try{site=Site.load(minecraft);}catch(Exception ignored){}
+        button("蓝图与施工",x+144,y+77,144,()->minecraft.gui.setScreen(new PlanView(site))).active=site!=null;
+        info=ai?"模型  "+Pilot.brain.model()+"   /   "+URI.create(Pilot.brain.endpoint()).getHost():"模型配置无效，请检查 craftpilot.json";
     }
-    private void run(boolean ai){
+    private void preset(String s){input.setValue(s);setFocused(input);input.moveCursorToStart(false);}
+    @Override public void removed(){if(input!=null)previous=input.getValue();super.removed();}
+    private void run(int mode){
         String s=input.getValue().strip();
         if(s.isBlank()){info="请先输入任务";return;}
-        if(!ai && Action.local(s)==null){info="未知口令。可试试「选第2格」或使用 AI";return;}
-        onClose();Pilot.start(minecraft,s,ai);
+        if(mode==0 && Action.local(s)==null && Directive.local(s).isEmpty()){
+            info="该目标需要 AI 执行，或使用「合成木镐」等指令";return;
+        }
+        onClose();
+        if(mode==2)Pilot.mission(minecraft,s,true,true);
+        else Pilot.start(minecraft,s,mode==1);
     }
     @Override public boolean keyPressed(KeyEvent e){
-        if(e.key()==257 || e.key()==335){run(false);return true;}
+        if(e.key()==257 || e.key()==335){run(0);return true;}
         return super.keyPressed(e);
     }
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float t){
         super.extractRenderState(g,mx,my,t);
         int x=width/2,y=height/2;
-        g.centeredText(font,"方舟助手   /   CRAFT PILOT",x,y-77,0xff76f3c9);
-        g.centeredText(font,"K 打开    J 急停    打开菜单或切出游戏将停机",x,y-60,0xffeeeeee);
-        g.centeredText(font,font.plainSubstrByWidth(info,285),x,y+43,0xff8ce5ff);
-        g.centeredText(font,"AI 读取方块、生物、物品。单人探索会挖原木",x,y+58,0xffdedede);
-        g.centeredText(font,"小屋需 5×5 平地和 55 块材料，门朝北",x,y+72,0xffffd486);
+        g.text(font,"方舟助手  /  0.2",x-144,y-94,0xff82efca);
+        g.text(font,"J 急停  ·  K 面板",x+144-font.width("J 急停  ·  K 面板"),y-94,0xfff6d594);
+        g.centeredText(font,font.plainSubstrByWidth(info,288),x,y+39,0xff8ce5ff);
+        g.centeredText(font,font.plainSubstrByWidth(Journal.unhealthy()?"记忆写入失败，请检查磁盘":Pilot.status,286),x,y+54,0xffe7edea);
+        g.centeredText(font,"AI 可读取环境与物品，任务会保存在游戏目录。",x,y+70,0xffbabeba);
+        g.centeredText(font,"采木会破坏原木。建筑先生成蓝图，预览后施工。",x,y+83,0xffbabeba);
     }
 }
-

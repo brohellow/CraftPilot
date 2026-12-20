@@ -16,6 +16,39 @@ public class Smoke {
     static String message="";
     public static void run(Minecraft m){
         if(!Boolean.getBoolean("pilot.sandbox") || !m.gameDirectory.getAbsolutePath().contains("pilot-sandbox-"))return;
+        if(Boolean.getBoolean("pilot.reopen") && step>0){
+            if(++tick>1500){m.stop();return;}
+            if(m.player!=null&&m.gui.screen()==null&&m.gui.overlay()==null&&m.level!=null){
+                if(step==1){
+                    Site site=Site.load(m);
+                    if(Boolean.getBoolean("pilot.galleryCheck")){
+                        var other=Site.previous(m,site);
+                        if(site!=null && site!=other && site.complete && other.complete){
+                            var server=m.getSingleplayerServer();
+                            int total=server.submit(()->{
+                                int n=0;
+                                for(var b:java.util.List.of(site,other))for(var piece:b.pieces)
+                                    if(server.overworld().getBlockState(piece.pos()).is(piece.block()))n++;
+                                return n;
+                            }).join();
+                            if(total==site.pieces.size()+other.pieces.size())System.out.println("DEMO VERIFIED "+total);
+                        }
+                        m.stop();return;
+                    }
+                    if(site==null || !site.complete || site.checked!=site.pieces.size() || Journal.exact("装备木镐到第2格")==null){
+                        System.out.println("REOPEN missing state");m.stop();return;
+                    }
+                    System.out.println("REOPEN persisted project="+site.checked);
+                    Pilot.start(m,"装备木镐到第2格",false);step++;
+                }else if(!Pilot.active()){
+                    System.out.println("REOPEN status="+Pilot.status);
+                    Journal.flush();m.stop();
+                }
+            }
+            return;
+        }
+        if(Boolean.getBoolean("pilot.gallery") && step>0){Gallery.advance(m);return;}
+        if(Boolean.getBoolean("pilot.progression") && step>0){Progression.run(m);return;}
         tick++;
         if(tick%100==0 || !message.equals(Pilot.status)){
             message=Pilot.status;
@@ -24,6 +57,9 @@ public class Smoke {
         if(tick>2400){System.out.println("SMOKE TIMEOUT");m.stop();return;}
         if(step==0 && m.gui.screen() instanceof TitleScreen && m.gui.overlay()==null){
             step++;
+            if(Boolean.getBoolean("pilot.reopen")){
+                m.createWorldOpenFlows().openWorld(Boolean.getBoolean("pilot.galleryCheck")?"CraftPilot-Gallery":"PilotTest",m::stop);return;
+            }
             var s=new LevelSettings("Pilot Test",GameType.CREATIVE,new LevelSettings.DifficultySettings(Difficulty.PEACEFUL,false,false),true,WorldDataConfiguration.DEFAULT);
             m.createWorldOpenFlows().createFreshLevel("PilotTest",s,new WorldOptions(24128L,false,false),
                access->access.lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(WorldPresets.FLAT).value().createWorldDimensions(),m.gui.screen());
@@ -78,5 +114,3 @@ public class Smoke {
         }
     }
 }
-
-

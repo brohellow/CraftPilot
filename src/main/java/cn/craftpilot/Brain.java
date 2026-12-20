@@ -44,19 +44,22 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps) {
     }
     CompletableFuture<Action> next(String goal,JsonObject state,List<String> history) {
         String input=JSON.toJson(Map.of("goal",goal,"observation",state,"history",history.subList(Math.max(0,history.size()-6),history.size())));
+        return ask(PROMPT,input,96).thenApply(Action::parse);
+    }
+    CompletableFuture<String> ask(String prompt,String input,int limit){
         boolean ollama=endpoint.endsWith("/api/chat");
         var data=new LinkedHashMap<String,Object>();
         data.put("model",model);
         data.put("stream",false);
         if(ollama) {
             data.put("think",false);
-            data.put("options",Map.of("temperature",0,"num_predict",96));
+            data.put("options",Map.of("temperature",0,"num_predict",limit));
             data.put("format","json");
         }
         data.put("messages",List.of(
-            Map.of("role","system","content",PROMPT),Map.of("role","user","content",input)));
+            Map.of("role","system","content",prompt),Map.of("role","user","content",input)));
         String body=JSON.toJson(data);
-        var req=HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(60))
+        var req=HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(limit>96?180:60))
             .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body));
         String key=System.getenv(keyEnv);
         if(key!=null && !key.isBlank() && endpoint.startsWith("https://"))req.header("Authorization","Bearer "+key);
@@ -65,7 +68,7 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps) {
             JsonObject response=JsonParser.parseString(r.body()).getAsJsonObject();
             JsonObject message=(ollama ? response : response.getAsJsonArray("choices").get(0).getAsJsonObject()).getAsJsonObject("message");
             String content=message.get("content").getAsString().strip();
-            return Action.parse(content.replaceFirst("^```(?:json)?\\s*","").replaceFirst("\\s*```$",""));
+            return (content.replaceFirst("^```(?:json)?\\s*","").replaceFirst("\\s*```$",""));
         });
     }
 }

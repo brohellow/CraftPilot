@@ -6,6 +6,13 @@ public class Check {
         try{Action.parse(raw);throw new AssertionError(raw);}catch(RuntimeException ok){}
     }
     public static void main(String[] args) throws Exception {
+        NavCheck.main(args);WorkshopCheck.run();DesignTest.main(args);
+        assert Directive.local("合成木镐").getFirst().item().equals("wooden_pickaxe");
+        assert Directive.local("装备石镐到第2格").getFirst().n()==2;
+        assert Directive.local("寻路6,0,-3").getFirst().valid();
+        assert !Directive.local("寻路27,0,0").getFirst().valid();
+        assert Directive.building("帮我造一个皇宫");
+        assert !Directive.mayGather("不要砍树，使用已有材料");
         var plan=Action.hut();
         assert plan.size()==55 && new HashSet<>(plan).size()==55;
         assert plan.stream().filter(p->p.b()==2).count()==25;
