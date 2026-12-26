@@ -1,12 +1,18 @@
-# 方舟助手 CraftPilot 0.5.0
+# 方舟助手 CraftPilot 0.5.1
 
 ## 模型接管与记录
 
 1. 在 PCL 启动 `26.2-CraftPilot-Smart`。进入未开放局域网的单人普通生存存档，避开极限和和平模式。按 **K → 模型设置**。
-2. 填服务商的 HTTPS 地址和模型 ID。例如 `https://api.example.com/v1` 或 `https://api.example.com/v1/chat/completions`。只有域名时会补上 `/v1/chat/completions`，其他基础路径会补上 `/chat/completions`。接口需要支持 [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 非流式消息与 Bearer 密钥，例如 [DeepSeek 的兼容接口](https://api-docs.deepseek.com/)。本机 Ollama 可用 `http://127.0.0.1:11434/api/chat`。
-3. 核对域名后复制 Key，点「粘贴 Key」再「保存」。粘贴的密钥仅留在当前游戏进程中，重启后需重填，更改 URL 会清除待保存的密钥。剪贴板由系统管理。不要把密钥写进 URL、模型名、聊天或验收目标。保存不会调用模型。手动点「测试连接」只会向当前地址请求固定 JSON，可能产生费用。
+2. 填服务商的 HTTPS 地址，模型 ID 可以先留空。例如 `https://api.example.com/v1` 或 `https://api.example.com/v1/chat/completions`。只有域名时会补上 `/v1/chat/completions`，其他基础路径会补上 `/chat/completions`。接口需要支持 [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 非流式消息与 Bearer 密钥，例如 [DeepSeek 的兼容接口](https://api-docs.deepseek.com/)。本机 Ollama 可用 `http://127.0.0.1:11434/api/chat`。
+3. 核对域名后复制 Key，点 **粘贴 Key 并获取**。方舟立即向该地址发送模型列表请求。获取成功后会打开选择页，可搜索名称、翻页，鼠标悬停查看完整 ID。点选后回到设置，按需点 **验证所选**，最后点 **保存**。更换模型可点「选择模型」重新选。已有密钥或使用本机 Ollama 时点「获取模型」刷新即可。
 4. 打开 **K → 自主通关 · 生存挑战**。确认当前模型和域名。「开始通关」让该模型从当前背包和世界状态选择目标。「模型验收」使用输入框中的测试目标。两者都会真实改变世界，可能损失装备，请使用独立存档。**J** 急停，**K** 暂停并查看进度，切出窗口也会停止。停止无法撤回已发送的请求。
 5. 每轮通关最多发起 128 次模型请求，验收最多 32 次。模型每次选择一个可用目标，方舟执行寻路、采挖、合成、熔炼、战斗等动作，采矿过程中会尝试补光。遇到动作失败会记录实况并交给同一模型重选。连接失败、超时或无效选择会暂停。不会自动切换模型或交给本地规划。旧的「本地执行」仍可单独执行面板口令。
+
+### 获取列表和验证聊天权限
+
+- 兼容服务按当前基础路径访问 [模型列表](https://developers.openai.com/api/reference/resources/models/methods/list)，例如 `/v1/models`，保留服务商自定义路径前缀。本机 Ollama 使用 [GET /api/tags](https://docs.ollama.com/api/tags)。也可以填完整的模型列表地址。获取只读取模型信息，不批量发起聊天请求。
+- 服务商返回的列表可能包含公开模型、嵌入模型或当前 Key 没有聊天权限的模型。选定后「验证所选」仅向该模型发送一次固定格式的聊天请求，可能产生费用。没有列表权限或服务商未提供该接口时，可以手填 ID 再验证。获取失败不会替你切换模型。
+- 粘贴的密钥只在当前游戏进程中保存，重启后需重填。修改 URL 会清空待保存的密钥和列表。剪贴板由系统管理。请勿把密钥填入 URL、模型名、任务或聊天。点保存不会发请求。
 
 ### 如何做一次照明验收
 
@@ -18,7 +24,7 @@
 
 ## 在 PCL 启动智能版
 
-选择 `26.2-CraftPilot-Smart`，使用 Java 25 启动，进入单人游戏并新建一个生存世界。按 **K** 打开面板，点示例填入目标，再点「本地执行」或按回车。按 **J** 急停。新实例使用 Minecraft 26.2、Fabric Loader 0.19.5、CraftPilot 0.5.0 和 [Cheesecake 0.6.0](https://github.com/0Mattias/cheesecake/releases/tag/v0.6.0)，存档和记忆独立。旧实例和紫禁城存档保持原样。
+选择 `26.2-CraftPilot-Smart`，使用 Java 25 启动，进入单人游戏并新建一个生存世界。按 **K** 打开面板，点示例填入目标，再点「本地执行」或按回车。按 **J** 急停。新实例使用 Minecraft 26.2、Fabric Loader 0.19.5、CraftPilot 0.5.1 和 [Cheesecake 0.6.0](https://github.com/0Mattias/cheesecake/releases/tag/v0.6.0)，存档和记忆独立。旧实例和紫禁城存档保持原样。
 
 以下指令在本地完成，无需启动模型。自动采木、挖石和放工作台会改变世界，请先在远离建筑的地方试用。
 

@@ -57,7 +57,7 @@ final class Panel extends Screen {
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float t){
         super.extractRenderState(g,mx,my,t);
         int x=width/2,y=height/2;
-        g.text(font,"方舟助手  /  0.5",x-144,y-94,0xff82efca);
+        g.text(font,"方舟助手  /  0.5.1",x-144,y-94,0xff82efca);
         g.text(font,"J 急停  ·  K 面板",x+144-font.width("J 急停  ·  K 面板"),y-94,0xfff6d594);
         g.centeredText(font,font.plainSubstrByWidth(info,288),x,y+54,0xff8ce5ff);
         g.centeredText(font,font.plainSubstrByWidth(Journal.unhealthy()?"记忆写入失败，请检查磁盘":Pilot.status,286),x,y+68,0xffe7edea);

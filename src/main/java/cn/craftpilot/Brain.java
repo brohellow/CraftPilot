@@ -43,16 +43,28 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps) {
         return ENV.equals(keyEnv)&&endpoint.startsWith("https://")?Objects.toString(System.getenv(ENV),"").strip():"";
     }
     boolean ready(){return loopback()||!key().isBlank();}
-    static Brain config(String url,String model,String env,int steps){
+    static String chatUrl(String url){
         String address=url.strip().replaceFirst("/+$","");
         URI u=URI.create(address);
         if(u.getHost()==null||u.getRawUserInfo()!=null||u.getRawQuery()!=null||u.getRawFragment()!=null
             ||u.getPort()>65535||u.getPort()==0||!u.normalize().equals(u)
             ||!("https".equals(u.getScheme())||"http".equals(u.getScheme())&&Set.of("127.0.0.1","localhost","[::1]").contains(u.getHost())))
             throw new IllegalArgumentException("endpoint");
-        if(!address.endsWith("/api/chat")&&!address.endsWith("/chat/completions"))
+        if(u.getRawPath().endsWith("/api/tags"))address=address.substring(0,address.length()-4)+"chat";
+        else if(u.getRawPath().endsWith("/models"))address=address.substring(0,address.length()-6)+"chat/completions";
+        if(!u.getRawPath().endsWith("/api/chat")&&!u.getRawPath().endsWith("/chat/completions")
+                &&!u.getRawPath().endsWith("/api/tags")&&!u.getRawPath().endsWith("/models"))
             address+=u.getPath().isEmpty()?"/v1/chat/completions":"/chat/completions";
-        if(model==null||model.isBlank()||model.length()>128||model.chars().anyMatch(Character::isISOControl)
+        return address;
+    }
+    static final int MODEL_LENGTH=256;
+    static boolean validModel(String model){
+        return model!=null&&!model.isBlank()&&model.length()<=MODEL_LENGTH
+            &&model.codePoints().noneMatch(c->Character.isISOControl(c)||Character.getType(c)==Character.FORMAT||c=='§');
+    }
+    static Brain config(String url,String model,String env,int steps){
+        String address=chatUrl(url);
+        if(!validModel(model)
             ||steps<1||steps>40||!Set.of(ENV,SESSION).contains(env))throw new IllegalArgumentException("config");
         return new Brain(address,model.strip(),env,steps);
     }
@@ -94,13 +106,23 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps) {
     CompletableFuture<String> ask(String prompt,String input,int limit){
         return send(prompt,input,limit,key());
     }
+    static CompletableFuture<List<String>> models(String url,String env,String draft){
+        String endpoint=chatUrl(url);
+        // Discovery precedes selection. Never use the previously selected chat model here.
+        Brain connection=new Brain(endpoint,"",env,1);
+        String secret=SESSION.equals(env)?draft:connection.key();
+        if(!connection.validKey(secret))return CompletableFuture.failedFuture(new IllegalStateException("missing"));
+        return ModelCatalog.fetch(HTTP,endpoint,secret);
+    }
+    private boolean validKey(String value){
+        return value.isEmpty()?loopback():endpoint.startsWith("https://")&&value.matches("[!-~]{1,4096}");
+    }
     CompletableFuture<String> probe(String draft){
         return send("Output only this JSON object: {\"goal\":\"progress\"}","Connection test",96,
             SESSION.equals(keyEnv)?draft:key()).orTimeout(45,TimeUnit.SECONDS);
     }
     private CompletableFuture<String> send(String prompt,String input,int limit,String key){
-        if(!loopback() && key.isBlank())return CompletableFuture.failedFuture(new IllegalStateException("missing"));
-        if(!key.isEmpty()&&(!endpoint.startsWith("https://")||!key.matches("[!-~]{1,4096}")))
+        if(!validKey(key))
             return CompletableFuture.failedFuture(new IllegalArgumentException("missing"));
         boolean ollama=endpoint.endsWith("/api/chat");
         var data=new LinkedHashMap<String,Object>();

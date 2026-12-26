@@ -1,6 +1,7 @@
 package cn.craftpilot;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import net.fabricmc.loader.api.FabricLoader;
@@ -11,58 +12,111 @@ import net.minecraft.network.chat.Component;
 
 final class ModelScreen extends Screen {
     private final Brain original=Pilot.brain==null?Brain.DEFAULT:Pilot.brain;
-    private String secret=original.session(),env=original.keyEnv(),note="粘贴的 Key 仅本次游戏有效，重启后需重填";
-    private EditBox url,model;
+    private String secret=original.session(),env=original.keyEnv(),note="粘贴并获取会向上方地址发送 Key，请核对域名";
+    private String address=original.endpoint(),selected=original.model();
+    private List<String> catalog=List.of();
     private CompletableFuture<String> pending;
-    private Button probe;
+    private CompletableFuture<List<String>> fetching;
+    private EditBox model;
+    private Button probe,refresh,pick,save;
     ModelScreen(){super(Component.literal("模型设置"));}
     private Button button(String text,int x,int y,int w,Runnable run){
         return addRenderableWidget(Button.builder(Component.literal(text),b->run.run()).bounds(x,y,w,20).build());
     }
-    private EditBox field(String name,String value,int x,int y,int max){
-        var box=addRenderableWidget(new EditBox(font,x,y,288,20,Component.literal(name)));
+    private EditBox field(String name,String value,int x,int y,int w,int max){
+        var box=addRenderableWidget(new EditBox(font,x,y,w,20,Component.literal(name)));
         box.setMaxLength(max);box.setValue(value);return box;
     }
     private void reset(){
         if(pending!=null)pending.cancel(true);
-        pending=null;note="请确认接口域名和模型 ID";
+        if(fetching!=null)fetching.cancel(true);
+        pending=null;fetching=null;
     }
-    private void clear(){reset();secret="";env=Brain.SESSION;}
+    private void clear(){
+        reset();secret="";env=Brain.SESSION;catalog=List.of();updateButtons();
+    }
     @Override protected void init(){
-        int x=width/2-144,y=height/2-100;
-        url=field("接口地址",url==null?original.endpoint():url.getValue(),x,y+29,512);
-        model=field("模型 ID",model==null?original.model():model.getValue(),x,y+66,128);
-        url.setResponder(s->clear());model.setResponder(s->reset());
-        button("粘贴 Key",x,y+106,92,()->{
-            try{
-                var b=candidate();
-                if(!b.endpoint().startsWith("https://")){note="仅允许向 HTTPS 地址发送 Key";return;}
-                String value=minecraft.keyboardHandler.getClipboard().strip();
-                if(!value.matches("[!-~]{1,4096}")){note="剪贴板中没有有效的 Key";return;}
-                clear();secret=value;note="Key 已暂存，请核对域名后保存";
-            }catch(RuntimeException ex){note="请先填写 HTTPS 地址和模型 ID";}
+        int x=width/2-144,y=height/2-105;
+        var url=field("接口地址",address,x,y+27,288,512);
+        model=field("模型 ID",selected,x,y+111,205,Brain.MODEL_LENGTH);
+        model.setHint(Component.literal("从列表选择或手填模型 ID"));
+        url.setResponder(s->{
+            address=s;clear();model.setValue("");
+            note="地址已更改，请核对域名后粘贴 Key";
         });
-        button("清除 Key",x+96,y+106,92,()->{clear();note="保存后生效";});
-        button("本机 Ollama",x+192,y+106,96,()->{clear();url.setValue(Brain.DEFAULT.endpoint());model.setValue(Brain.DEFAULT.model());});
-        probe=button("测试连接",x,y+165,92,this::probe);
-        button("保存",x+96,y+165,92,this::save);
-        button("取消",x+192,y+165,96,this::onClose);
+        model.setResponder(s->{
+            selected=s;
+            if(pending!=null){pending.cancel(true);pending=null;}
+            if(fetching==null)note="验证所选会发送一次聊天请求，可能计费";
+            updateButtons();
+        });
+        button("粘贴 Key 并获取",x,y+68,117,this::paste);
+        refresh=button("获取模型",x+121,y+68,86,this::fetch);
+        button("清除 Key",x+211,y+68,77,()->{clear();note="密钥已清除，保存后生效";});
+        pick=button("选择模型",x+209,y+111,79,this::openPicker);
+        probe=button("验证所选",x,y+167,86,this::probe);
+        button("本机 Ollama",x+90,y+167,86,()->{
+            clear();url.setValue(Brain.DEFAULT.endpoint());model.setValue(Brain.DEFAULT.model());
+            note="已切到本机地址，点击获取模型查看已安装列表";
+        });
+        save=button("保存",x+180,y+167,52,this::save);
+        button("取消",x+236,y+167,52,this::onClose);
+        updateButtons();
     }
-    private Brain candidate(){return Brain.config(url.getValue(),model.getValue(),env,original.maxSteps());}
+    private void updateButtons(){
+        if(refresh==null)return;
+        boolean idle=pending==null&&fetching==null;
+        refresh.active=idle;pick.active=idle&&!catalog.isEmpty();
+        probe.active=save.active=idle&&!selected.isBlank();
+    }
+    private Brain candidate(){return Brain.config(address,selected,env,original.maxSteps());}
+    private void paste(){
+        try{
+            if(!Brain.chatUrl(address).startsWith("https://")){note="先填 HTTPS 地址，本机可直接获取模型";return;}
+            String value=minecraft.keyboardHandler.getClipboard().strip();
+            if(!value.matches("[!-~]{1,4096}")){note="剪贴板中没有有效的 Key";return;}
+            clear();secret=value;fetch();
+        }catch(RuntimeException ex){note="请先填写有效的 HTTPS 地址";}
+    }
+    private void fetch(){
+        reset();catalog=List.of();
+        try{
+            fetching=Brain.models(address,env,secret);
+            note="正在验证列表权限并获取模型…";
+        }catch(RuntimeException ex){note="请检查接口 URL，远程仅支持 HTTPS";}
+        updateButtons();
+    }
+    private void openPicker(){
+        if(!catalog.isEmpty())minecraft.gui.setScreen(new ModelPicker(this,catalog,selected));
+    }
+    void choose(String id){
+        if(!catalog.contains(id))return;
+        model.setValue(id);selected=id;updateButtons();note="已选择模型，可验证所选或直接保存";
+        minecraft.gui.setScreen(this);
+    }
     private void probe(){
         try{
-            var b=candidate();reset();note="请求中，仅向此地址发送格式检查";
+            var b=candidate();reset();note="正在验证所选模型的聊天和 JSON 响应…";
             pending=b.probe(secret);
         }catch(RuntimeException e){note="请检查 URL 和模型 ID";}
+        updateButtons();
     }
     @Override public void tick(){
         super.tick();
-        if(pending!=null&&pending.isDone()){
-            try{note=RunAdvisor.parse(pending.join(),Set.of("progress"))!=null?"连接正常，已收到指定格式":"接口有响应，返回格式不符";}
-            catch(RuntimeException e){note=Brain.problem(e);}
-            pending=null;
+        if(fetching!=null&&fetching.isDone()){
+            var done=fetching;fetching=null;
+            try{
+                catalog=done.join();
+                note=catalog.isEmpty()?"未返回可选模型，可手填 ID 验证":"列表可读，共 "+catalog.size()+" 个模型，点击选择模型";
+            }catch(RuntimeException e){note=ModelCatalog.problem(e);}
+            updateButtons();
+            if(!catalog.isEmpty()){openPicker();return;}
         }
-        probe.active=pending==null;
+        if(pending!=null&&pending.isDone()){
+            try{note=RunAdvisor.parse(pending.join(),Set.of("progress"))!=null?"所选模型验证通过，已收到指定格式":"模型有响应，返回格式不符";}
+            catch(RuntimeException e){note=Brain.problem(e);}
+            pending=null;updateButtons();
+        }
     }
     private void save(){
         try{
@@ -75,16 +129,16 @@ final class ModelScreen extends Screen {
     @Override public void onClose(){reset();secret="";minecraft.gui.setScreen(new Panel());}
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float t){
         super.extractRenderState(g,mx,my,t);
-        int x=width/2-144,y=height/2-100;
+        int x=width/2-144,y=height/2-105;
         g.centeredText(font,"模型设置",width/2,y,0xff82efca);
-        g.text(font,"接口 URL  ·  支持 /v1 或完整聊天接口",x,y+16,0xffe5eeff);
-        g.text(font,"模型 ID  ·  按服务商提供的名称填写",x,y+53,0xffe5eeff);
+        g.text(font,"接口 URL  ·  支持 /v1 或完整聊天接口",x,y+14,0xffe5eeff);
         String host;
-        try{host=URI.create(candidate().endpoint()).getHost();}catch(RuntimeException e){host="地址或模型名有误";}
+        try{host=URI.create(Brain.chatUrl(address)).getHost();}catch(RuntimeException e){host="请填写正确的地址";}
         String key=!secret.isEmpty()?"已粘贴":Brain.ENV.equals(env)&&original.ready()&&!original.loopback()?"环境变量":"未设置";
-        g.text(font,font.plainSubstrByWidth("Key "+key+"  /  "+host,288),x,y+92,0xff8ce5ff);
-        g.centeredText(font,font.plainSubstrByWidth(note,288),width/2,y+133,0xffffcb82);
-        g.centeredText(font,"远程调用可能计费。更改地址后需重新粘贴。",width/2,y+148,0xffbacacc);
-        g.centeredText(font,"保存不会发请求。请勿在 URL 或任务中填密钥。",width/2,y+193,0xffbacacc);
+        g.text(font,font.plainSubstrByWidth("Key "+key+"  /  "+host,288),x,y+53,0xff8ce5ff);
+        g.text(font,catalog.isEmpty()?"模型 ID  ·  可先获取列表":"模型 ID  ·  列表中有 "+catalog.size()+" 个模型",x,y+97,0xffe5eeff);
+        g.centeredText(font,font.plainSubstrByWidth(note,288),width/2,y+138,0xffffcb82);
+        g.centeredText(font,"获取列表不发聊天请求，验证所选可能计费。",width/2,y+152,0xffbacacc);
+        g.centeredText(font,"粘贴的 Key 仅本次游戏有效，更改地址需重填。",width/2,y+196,0xffbacacc);
     }
 }
