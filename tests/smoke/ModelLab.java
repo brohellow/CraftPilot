@@ -100,6 +100,14 @@ final class ModelLab {
                     user.getInventory().add(new ItemStack(Items.DIAMOND_SWORD));
                     var probe=new ItemEntity(level,hopper.getX()+.5,hopper.getY()+1.1,hopper.getZ()+.5,new ItemStack(Items.COBBLESTONE,3));
                     probe.setDeltaMovement(Vec3.ZERO);level.addFreshEntity(probe);
+                }else if(mode.equals("lab-axe")){
+                    var root=base.east(4);
+                    level.setBlockAndUpdate(root.below(),Blocks.DIRT.defaultBlockState());
+                    for(int y=0;y<4;y++)level.setBlockAndUpdate(root.above(y),Blocks.OAK_LOG.defaultBlockState());
+                    for(int x=-1;x<=1;x++)for(int z=-1;z<=1;z++)
+                        level.setBlockAndUpdate(root.offset(x,4,z),Blocks.OAK_LEAVES.defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.DISTANCE,1));
+                    for(var stack:List.of(new ItemStack(Items.STONE_PICKAXE),new ItemStack(Items.OAK_PLANKS,6),new ItemStack(Items.COBBLESTONE,3)))
+                        user.getInventory().add(stack);
                 }else if(mode.equals("lab-light")){
                     for(int x=-16;x<=16;x++)for(int z=-16;z<=16;z++)level.setBlockAndUpdate(base.offset(x,4,z),Blocks.STONE.defaultBlockState());
                     for(int i=0;i<5;i++)level.setBlockAndUpdate(base.east(3+i),Blocks.IRON_ORE.defaultBlockState());
@@ -134,6 +142,6 @@ final class ModelLab {
         if(mode.equals("lab-fault")){
             Control.cfg.calls=1;wait=0;phase=3;Pilot.survive(m,true,"T03 断流触发，当前只记录请求，不执行游戏动作");return;
         }
-        Pilot.survive(m,true,mode.equals("lab-light")?Reports.LIGHT:Reports.FOREST);phase=2;
+        Pilot.survive(m,true,mode.equals("lab-axe")?"A09 先合成石斧，再用石斧砍同一树干四块原木，目标数量为2也要完整采完4块并入包，不能用镐。":mode.equals("lab-light")?Reports.LIGHT:Reports.FOREST);phase=2;
     }
 }

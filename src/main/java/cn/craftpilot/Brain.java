@@ -158,6 +158,7 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps,boolean c
         if(attempt>0)prompt+="\n上次回答未完整送达。重新给出最短的单个完整 JSON 对象，不加解释或代码围栏。";
         if(ollama) {
             data.put("think",false);
+            if(kind.equals("生存")||kind.equals("验收"))data.put("keep_alive","10m");
             data.put("options",Map.of("temperature",0,"num_predict",cap));
             data.put("format","json");
             if(!compatible&&(kind.equals("验收")||kind.equals("生存"))){

@@ -216,6 +216,10 @@ final class SurvivalRun {
                 var names=new LinkedHashMap<String,String>();
                 options(m).forEach((key,value)->names.put(key,value.description()));
                 names.keySet().removeIf(k->blocked.getOrDefault(k,0)>=2);
+                if(test.startsWith("A09 ")){
+                    if(count(m,"log")>=2||j.recorder.calls>=7)reviewing=true;
+                    if(!reviewing)names.keySet().retainAll(Set.of("pause","defend","stone_axe","wood"));
+                }
                 if(test.equals(Reports.LIGHT)){
                     int logs=Workshop.usable(m,"log"),boards=Workshop.usable(m,"planks");
                     boolean fuel=Workshop.usable(m,"fuel")>0,lit=Workshop.usable(m,"torch")>0;
@@ -239,7 +243,12 @@ final class SurvivalRun {
             }
             if(j.ticks%20==0)Pilot.notice(m,label+" · "+step.status()+
                 (step instanceof Quarry?" · 光 "+MineLight.light(m)+" / 火把 "+count(m,"torch"):"")+" · J 停止");
-            if(!step.tick(m))return null;
+            boolean finishedStep=step.tick(m);
+            if(step instanceof Gather gather&&!gather.harvest.isEmpty()){
+                for(var e:gather.harvest)j.recorder.write(m,j,"felled",e);
+                gather.harvest.clear();
+            }
+            if(!finishedStep)return null;
             if(step instanceof EndFight&&!j.dragon){
                 if(++quiet>600)return "已发现出口，未获得本次原版击龙进度";
                 if(proof==null)proof=advancement();
@@ -290,7 +299,7 @@ final class SurvivalRun {
                 fortress=false;
                 delay=old instanceof Combat?60:18;
             }else if(m.level.dimension()==Level.OVERWORLD && p.onGround()){
-                if(why.contains("原木") && old instanceof Workshop)start(m,"补充木材",new Gather(count(m,"log")+4,true));
+                if(why.contains("原木") && old instanceof Workshop)start(m,"补充木材",new Gather(count(m,"log")+4,true).whole());
                 else if(old instanceof Navigator || old instanceof Gather || old instanceof Combat ||
                         old instanceof Quarry || old instanceof PoolCaster || old instanceof GateRoute || why.contains("空地")||why.contains("放置")){
                     roam(m,old instanceof Gather);
@@ -392,7 +401,21 @@ final class SurvivalRun {
         var pending=Smelter.pendingRecovery(m);
         if(pending!=null)out.put("retrieve",new Option("取回中断的熔炼",()->start(m,"取回熔炼物资",pending)));
         out.put("explore",new Option("探索新资源点",()->roam(m,false)));
-        out.put("wood",new Option("再采6原木",()->start(m,"采集原木",new Gather(count(m,"log")+6,true))));
+        boolean axeLab=test.startsWith("A09 ");
+        int stock=Workshop.usable(m,"log"),timber=stock*4+Workshop.usable(m,"planks");
+        boolean equipped=Gather.bestAxe(m)>=0;
+        int overhead=(Workshop.usable(m,"stick")>=2?0:2)+(Workshop.nearTable(m)||Workshop.usable(m,"crafting_table")>0?0:4);
+        boolean stoneReady=Workshop.usable(m,"stone_material")>=3&&timber>=overhead;
+        if(test.isEmpty()&&equipped&&stoneReady&&count(m,"stone_axe")==0&&count(m,"wooden_axe")>0
+            &&missing(m,"iron_axe","diamond_axe","netherite_axe","copper_axe"))
+            out.put("stone_axe",new Option("把木斧升级为石斧",()->craft(m,"stone_axe",1)));
+        if((test.isEmpty()||axeLab)&&!equipped){
+            if(stoneReady&&count(m,"stone_axe")==0)out.put("stone_axe",new Option("先合成石斧，再整树采木",()->craft(m,"stone_axe",1)));
+            else if(timber>=overhead+3&&count(m,"wooden_axe")==0)out.put("wooden_axe",new Option("用木板和木棍制木斧",()->craft(m,"wooden_axe",1)));
+        }
+        if(!test.isEmpty()&&!axeLab||axeLab&&equipped||test.isEmpty()&&stock<6&&(timber<24||stock<2)
+            &&(equipped||!out.containsKey("stone_axe"))&&!out.containsKey("wooden_axe"))
+            out.put("wood",new Option(equipped?"持斧采完整树干":"徒手采第一棵树",()->start(m,"采集原木",new Gather(count(m,"log")+(axeLab?2:test.isEmpty()?(equipped?5:3):6),true).whole())));
         int logs=Workshop.usable(m,"log"),boards=Workshop.usable(m,"planks"),stone=count(m,"stone_material");
         int fuel=Workshop.usable(m,"fuel"),torches=Workshop.usable(m,"torch"),iron=count(m,"iron_ingot");
         boolean furnace=Smelter.nearby(m)||count(m,"furnace")>0;
@@ -556,7 +579,7 @@ final class SurvivalRun {
         }
         int fuelNeed=amount-count(m,result)-count(m,"fuel")*8;
         if(fuelNeed>0&&count(m,"planks")<fuelNeed){
-            if(count(m,"log")*4+count(m,"planks")<fuelNeed)start(m,"收集燃料",new Gather((fuelNeed+3)/4+2));
+            if(count(m,"log")*4+count(m,"planks")<fuelNeed)start(m,"收集燃料",new Gather((fuelNeed+3)/4+2).whole());
             else craft(m,"planks",fuelNeed);
             return;
         }
@@ -568,7 +591,7 @@ final class SurvivalRun {
         if(fuel>0){
             int batches=Math.min(fuel,(RunGuide.STOCK-torches+3)/4);
             if(Workshop.usable(m,"stick")<batches && boards+logs*4<2){
-                start(m,"为火把采木",new Gather(count(m,"log")+2,true));return;
+                start(m,"为火把采木",new Gather(count(m,"log")+2,true).whole());return;
             }
             craft(m,"torch",count(m,"torch")+batches*4);return;
         }
@@ -586,7 +609,7 @@ final class SurvivalRun {
         if(!Smelter.nearby(m)&&count(m,"furnace")==0){
             if(count(m,"stone_material")<8)mine(m,"stone_material",8);
             else if(!Workshop.nearTable(m)&&count(m,"crafting_table")==0&&boards+logs*4<4)
-                start(m,"采木制作工作台",new Gather(count(m,"log")+2,true));
+                start(m,"采木制作工作台",new Gather(count(m,"log")+2,true).whole());
             else craft(m,"furnace",1);
             return;
         }
@@ -594,7 +617,7 @@ final class SurvivalRun {
         // Reserve actual logs before converting other wood into fuel and sticks.
         int needBoards=batch+(Workshop.usable(m,"stick")>=batch-1?0:2);
         int required=batch+(Math.max(0,needBoards-boards)+3)/4;
-        if(logs<required){start(m,"准备烧炭原木",new Gather(count(m,"log")+required-logs,true));return;}
+        if(logs<required){start(m,"准备烧炭原木",new Gather(count(m,"log")+required-logs,true).whole());return;}
         if(boards<needBoards){craft(m,"planks",count(m,"planks")+needBoards-boards);return;}
         start(m,"木板作燃料烧制木炭",new Smelter("log","charcoal",count(m,"charcoal")+batch));
     }
@@ -651,7 +674,7 @@ final class SurvivalRun {
         boolean noStone=weak&&count(m,"stone_pickaxe")==0;
         int logs=count(m,"log"),boards=count(m,"planks");
         if(noStone&&count(m,"wooden_pickaxe")==0&&count(m,"stone_material")<3){
-            if(logs*4+boards<9&&!Workshop.nearTable(m)){start(m,"空手采木",new Gather(3,true));return;}
+            if(logs*4+boards<9&&!Workshop.nearTable(m)){start(m,"空手采木",new Gather(3,true).whole());return;}
             craft(m,"wooden_pickaxe",1);return;
         }
         if(noStone){
@@ -665,7 +688,10 @@ final class SurvivalRun {
         }
         if(p.getFoodData().getFoodLevel()<=13&&Combat.foodCount(m)==0){hunt(m,"food",3);return;}
         if(Workshop.usable(m,"torch")<RunGuide.LOW){lighting(m);return;}
-        if(logs*4+boards<12){start(m,"储备木材",new Gather(5,true));return;}
+        if(logs*4+boards<12){
+            if(Gather.bestAxe(m)<0&&count(m,"stone_axe")==0&&Workshop.usable(m,"stone_material")>=3
+               &&Workshop.shortage(m,"stone_axe",1).isEmpty()){craft(m,"stone_axe",1);return;}
+            start(m,"储备木材",new Gather(5,true).whole());return;}
         if(Smelter.nearby(m) && RunAdvisor.rawFood(m) && meal(m,0))return;
         if(weak&&count(m,"stone_pickaxe")<2){
             if(count(m,"stone_material")<3)mine(m,"stone_material",3);

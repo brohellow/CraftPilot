@@ -12,7 +12,7 @@ if host.scheme!="https" and host.hostname not in ("localhost","127.0.0.1","::1")
 
 print("会新建独立测试存档，最多 32 次请求，可能计费。不会读取正式背包或运行旧版断言。")
 cli=argparse.ArgumentParser()
-cli.add_argument("--scene",choices=["1","2","3","4","5"])
+cli.add_argument("--scene",choices=["1","2","3","4","5","6"])
 cli.add_argument("--baseline",action="store_true",help="使用本地归档的 0.7.2 进行同场景对照，仅限本机 Qwen")
 cli.add_argument("--qwen",action="store_true",help="仅使用本机 Ollama qwen3:8b")
 cli.add_argument("--stored",action="store_true",help="只读取该地址及模型对应的 Windows 本机保管凭据")
@@ -21,16 +21,16 @@ if args.qwen:
  conf=dict(endpoint="http://127.0.0.1:11434/api/chat",model="qwen3:8b",keyEnv="CRAFTPILOT_API_KEY",maxSteps=16,compatible=False)
  host=urlparse(conf["endpoint"])
 print("仅使用模型",conf["model"],"主机",host.hostname)
-choice=args.scene or input("输入 1 林地拾取，2 木炭照明，3 模拟请求中断，4 收集与经验，5 双炉，其他退出 > ").strip()
-if choice not in ("1","2","3","4","5"):raise SystemExit()
-mode={"1":"lab-forest","2":"lab-light","3":"lab-fault","4":"lab-xp","5":"lab-furnace"}[choice]
+choice=args.scene or input("输入 1 林地拾取，2 木炭照明，3 模拟请求中断，4 收集与经验，5 双炉，6 持斧整树，其他退出 > ").strip()
+if choice not in ("1","2","3","4","5","6"):raise SystemExit()
+mode={"1":"lab-forest","2":"lab-light","3":"lab-fault","4":"lab-xp","5":"lab-furnace","6":"lab-axe"}[choice]
 work=cache/("pilot-sandbox-"+mode+"-"+str(time.time_ns()))
 work.mkdir();(work/"mods").mkdir();(work/"config").mkdir()
 prepare(True);smart_loader()
-mod=dest/"CraftPilot-0.7.3+26.2.jar"
+mod=dest/"CraftPilot-0.7.4+26.2.jar"
 lab_src=pathlib.Path("tests/smoke")
 if args.baseline:
- if choice in ("4","5"):raise SystemExit("历史版本没有该场景")
+ if choice in ("4","5","6"):raise SystemExit("历史版本没有该场景")
  if not args.qwen:raise SystemExit("对照仅允许本机 Qwen")
  import zipfile
  mod=dest/"CraftPilot-0.7.2+26.2.jar"

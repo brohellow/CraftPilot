@@ -11,7 +11,7 @@ import net.minecraft.world.phys.*;
 import com.mojang.blaze3d.platform.InputConstants;
 
 final class Control {
-    static final String VERSION="0.7.3";
+    static final String VERSION="0.7.4";
     static class Settings {
         boolean mineSupply=false,shareMemory=false,allowBed=true,mapIdle=false;
         boolean pause=true,preview=false,manual=true,side=true,labels=true,route=true,speech=false;
@@ -28,6 +28,7 @@ final class Control {
     }
     static final Path file=Journal.HOME.resolve("controls.json");
     static final Settings cfg=load();
+    static {RecipeLibrary.warm();}
     static Settings load(){
         try{if(Files.isRegularFile(file)){
             var s=Objects.requireNonNull(Journal.JSON.fromJson(Files.readString(file),Settings.class));
@@ -91,7 +92,7 @@ final class Control {
     }
     static boolean lab(Minecraft m){
         return Boolean.getBoolean("pilot.sandbox")&&m.gameDirectory.getName().startsWith("pilot-sandbox-lab-")
-            &&System.getProperty("pilot.run","").matches("lab-(forest|light|fault|xp|furnace)")&&Sense.solo(m);
+            &&System.getProperty("pilot.run","").matches("lab-(forest|light|fault|xp|furnace|axe)")&&Sense.solo(m);
     }
     static int thaw;
     static boolean previewNext;

@@ -92,7 +92,8 @@ final class RunRecorder {
             if(d.get("nodes") instanceof Number n)nodes+=n.intValue();
         }
         if(type.equals("stuck"))stuck++;
-        if(objective.equals(Reports.LIGHT)&&Set.of("result","interrupted","failure").contains(type)&&lightEvents.size()<16)
+        if(type.equals("felled")&&objective.startsWith("A09 ")&&lightEvents.size()<32)lightEvents.add(detail);
+        if((objective.startsWith("A09 ")||objective.equals(Reports.LIGHT))&&Set.of("result","interrupted","failure").contains(type)&&lightEvents.size()<16)
             lightEvents.add(Map.of("action",detail,"change",row.getOrDefault("inventoryDelta",Map.of())));
         if(type.equals("verdict"))verdict=detail.toString();
         if(!objective.isEmpty()&&(type.equals("pickup")||type.equals("torch"))){

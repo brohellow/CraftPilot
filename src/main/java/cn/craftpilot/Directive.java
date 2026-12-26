@@ -28,6 +28,10 @@ record Directive(String op,String item,int n,int x,int y,int z){
         if(goal.contains("报价"))text.append("读取村民报价用 offers villager。");
         if(local(goal).stream().anyMatch(d->d.op().equals("ride")))text.append("只返回用户已指定的载具目的地 user_ride，无需参数。");
         var fixed=local(goal);
+        if(fixed.size()==1&&fixed.getFirst().op().equals("craft")){
+            String id=fixed.getFirst().item(),hint=RecipeLibrary.hint(id);
+            if(!hint.isEmpty())text.append(" 本机原版配方 ").append(id).append(hint);
+        }
         if(fixed.size()>1&&(goal.startsWith("如果")||goal.startsWith("当")||goal.startsWith("订单")||goal.startsWith("批量制作")))text.append("订单内容已在本地核对，若可行只返回一个 user_order 步骤。");
         if(fixed.size()==1&&!fixed.getFirst().op().equals("waypoint"))text.append("用户已有精确动作，如现场允许请只返回一个 op 为 user_order 的步骤，将按原参数执行。");
         if(community)text.append("follow 填生物ID，n为跟随秒数1..60。");
@@ -201,6 +205,10 @@ record Directive(String op,String item,int n,int x,int y,int z){
         if(ride.matches())return List.of(new Directive("ride",switch(ride.group(1)){case "骑马"->"horse";case "滑翔"->"glide";case "运村民"->"ferry";case "坐矿车"->"cart";default->"boat";},1,Integer.parseInt(ride.group(2)),Integer.parseInt(ride.group(3)),Integer.parseInt(ride.group(4))));
         var coords=Pattern.compile("(?:前往|跑到|导航到|走到)坐标[：:]?(-?[0-9]{1,8})[,，](-?[0-9]{1,3})[,，](-?[0-9]{1,8})").matcher(g);
         if(coords.matches())return List.of(new Directive("waypoint","",0,Integer.parseInt(coords.group(1)),Integer.parseInt(coords.group(2)),Integer.parseInt(coords.group(3))));
+        if(g.matches("(?:帮我|给我)?(?:做|制作|合成|造)(?:一把|1把|一个|1个)?(?:木斧|石斧|铁斧|钻石斧)[。！!]?")){
+            String id=g.contains("石斧")&&!g.contains("钻石")?"stone_axe":g.contains("木斧")?"wooden_axe":g.contains("铁斧")?"iron_axe":"diamond_axe";
+            if(!id.equals("diamond_axe"))return List.of(make("craft",id,1));
+        }
         var request=Pattern.compile("(?:帮我|给我)?(?:从零开始|从零|空手|白手起家)[，,]?(?:做|制作|合成|造)(?:一把|1把|一个|1个)?(木镐|木斧|木剑|石镐|石斧|石剑|工作台|箱子|熔炉)(?:[，,]?(?:并|然后|再)?装备(?:到)?(?:快捷栏)?第?([1-9])格)?[。！!]?").matcher(g);
         if(request.matches()){
             var craft=local("合成"+request.group(1)).getFirst();
@@ -212,7 +220,14 @@ record Directive(String op,String item,int n,int x,int y,int z){
         m=Pattern.compile("(?:采集|收集)(\\d{1,2})(?:个|块)?原木").matcher(g);
         if(m.matches())return List.of(make("gather","log",Integer.parseInt(m.group(1))));
         m=Pattern.compile("(合成|制作|装备)(\\d{1,2})?(?:个|把|根|块|支|张)?([a-z_]+|木板|木棍|工作台|木镐|木斧|木剑|石镐|石斧|箱子|熔炉|火把|弓|箭|铁镐|铁剑|石剑|钻石镐|铁头盔|铁胸甲|铁护腿|铁靴子|盾牌|铁桶|末影之眼|烈焰粉|打火石)(?:到第?(\\d)格?)?").matcher(g);
-        if(!m.matches())return List.of();
+        if(!m.matches()){
+            var named=Pattern.compile("(?:帮我|给我)?(?:合成|制作|做|造)([1-9][0-9]?)?(?:个|把|根|块|支|张|件)?([\\p{IsHan}a-z_]{2,42})[。！!]?").matcher(g);
+            if(!named.matches())return List.of();
+            String name=RecipeLibrary.resolve(named.group(2));
+            if(name==null||name.matches(".*(diamond|golden|netherite|emerald|tnt|firework).*")||!Workshop.supports(name))return List.of();
+            int amount=named.group(1)==null?1:Integer.parseInt(named.group(1));
+            return amount<=64?List.of(make("craft",name,amount)):List.of();
+        }
         String id=switch(m.group(3)){
             case "木板" -> "planks";case "木棍" -> "stick";case "工作台" -> "crafting_table";
             case "木镐" -> "wooden_pickaxe";case "木斧" -> "wooden_axe";case "木剑" -> "wooden_sword";

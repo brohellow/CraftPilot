@@ -10,6 +10,47 @@ import java.util.*;
 /** Follow a trunk to its drops and require an inventory delta before counting success. */
 final class Gather implements RunStep {
     private final int want;
+    private boolean whole;
+    final List<Object> harvest=new ArrayList<>();
+    Gather whole(){whole=true;return this;}
+    private final LinkedHashMap<BlockPos,String> tree=new LinkedHashMap<>();
+    private void lockTree(Minecraft m){
+        String id=Pilot.block(m,trunk);
+        BlockPos base=trunk;
+        while(confirmed.contains(base.below())&&id.equals(Pilot.block(m,base.below())))base=base.below();
+        for(int i=0;i<32&&confirmed.contains(base)&&id.equals(Pilot.block(m,base));i++,base=base.above())
+            tree.put(base.immutable(),id);
+    }
+    static int bestAxe(Minecraft m){
+        var inv=m.player.getInventory();float best=1;int slot=-1;
+        for(int i=0;i<36;i++){
+            var s=inv.getItem(i);
+            if(s.isEmpty()||!SurvivalHands.item(s).endsWith("_axe")||ProtectedStacks.locked(s)
+                ||s.getCustomName()!=null||s.isDamageableItem()&&s.getMaxDamage()-s.getDamageValue()<=1)continue;
+            float speed=s.getDestroySpeed(net.minecraft.world.level.block.Blocks.OAK_LOG.defaultBlockState());
+            if(speed>best){best=speed;slot=i;}
+        }
+        return slot;
+    }
+    private boolean readyHands(Minecraft m){
+        var inv=m.player.getInventory();int slot=bestAxe(m);
+        if(slot>=9){
+            if(m.player.containerMenu!=m.player.inventoryMenu||!m.player.inventoryMenu.getCarried().isEmpty())
+                throw new IllegalStateException("请先关闭容器并放下光标物品");
+            for(int i=0;i<9;i++)if(!Control.cfg.protectedSlots.contains(i)&&!ProtectedStacks.locked(inv.getItem(i))){
+                m.gameMode.handleContainerInput(m.player.inventoryMenu.containerId,slot,i,net.minecraft.world.inventory.ContainerInput.SWAP,m.player);
+                cooldown=2;return false;
+            }
+            throw new IllegalStateException("没有可切换斧头的快捷栏");
+        }
+        if(slot<0){
+            for(int i=0;i<9;i++)if(inv.getItem(i).isEmpty()&&!Control.cfg.protectedSlots.contains(i)){slot=i;break;}
+            if(slot<0)for(int i=0;i<9;i++)if(!inv.getItem(i).isDamageableItem()&&!ProtectedStacks.locked(inv.getItem(i))){slot=i;break;}
+            if(slot<0)throw new IllegalStateException("请留一个空手格，避免用镐砍树");
+        }
+        if(inv.getSelectedSlot()!=slot){inv.setSelectedSlot(slot);return false;}
+        return true;
+    }
     private int ticks, cooldown, digTicks, removed;
     private Navigator nav;
     private BlockPos trunk;
@@ -124,7 +165,7 @@ final class Gather implements RunStep {
         int budget=1024;
         while(scan.hasNext()){
             if(--budget<0)return null;
-            var q=scan.next();
+            var q=scan.next();if(!tree.isEmpty()&&!tree.containsKey(q))continue;
             if(Atlas.forbidden(q)||q.distSqr(origin)>range()*range()||!m.level.isLoaded(q)||blocked.contains(q)||!Pilot.block(m,q).endsWith("_log")||q.equals(here.below())||!natural(m,q))continue;
             if(Sense.mineHit(m,q)!=null){scanning=false;approach=here;return q.immutable();}
             logs.add(q.immutable());
@@ -190,7 +231,8 @@ final class Gather implements RunStep {
         var p=m.player;
         if(origin==null)origin=p.blockPosition().immutable();
         int count=Workshop.count(m,"log");
-        if(count>=want){
+        tree.entrySet().removeIf(e->blocked.contains(e.getKey())||!m.level.isLoaded(e.getKey())||!e.getValue().equals(Pilot.block(m,e.getKey())));
+        if(count>=want&&(!whole||tree.isEmpty()&&trunk==null&&cut==null&&pickup==null)){
             if(pickup!=null){pickup.cancel(m);pickup=null;}
             if(nav!=null){nav.cancel(m);nav=null;}
             if(digTicks>0){m.gameMode.stopDestroyBlock();digTicks=0;}
@@ -205,7 +247,7 @@ final class Gather implements RunStep {
             }
             if(!room)throw new IllegalStateException("请留出背包空间");
         }
-        if(++ticks>6000 || removed>want+2)throw new IllegalStateException("没有拾取到足够原木，暂停采集");
+        if(++ticks>6000 || removed>want+(whole?34:2))throw new IllegalStateException("没有拾取到足够原木，暂停采集");
         if(cooldown>0){cooldown--;return false;}
         if(pickup!=null){
             if(count>before&&!pickup.groupPending()){pickup.cancel(m);pickup=null;cut=null;cooldown=2;return false;}
@@ -240,27 +282,37 @@ final class Gather implements RunStep {
             nav=null;cooldown=6;traveling=false;return false;
         }
         if(trunk==null){
-            long start=System.nanoTime();trunk=nextTree(m);Perf.record(m,"forest",start,visited.size());
+            if(!scanning)for(var q:tree.keySet()){
+                if(!Atlas.forbidden(q)&&Sense.mineHit(m,q)!=null){trunk=q;break;}
+            }
+            long start=System.nanoTime();if(trunk==null)trunk=nextTree(m);Perf.record(m,"forest",start,visited.size());
             if(scanning){message="分段检查树冠与落脚点";return false;}
             if(trunk==null){
+                if(!tree.isEmpty()){
+                    blocked.addAll(tree.keySet());tree.clear();message="树顶不可安全触及，保留高处原木";return false;
+                }
                 if(searchFurther(m))return false;
                 throw new IllegalStateException((scout?"附近已加载区域":"16 格范围内")+"没有可达的带树冠原木");
             }
+            if(tree.isEmpty())lockTree(m);
             if(Sense.mineHit(m,trunk)==null){nav=new Navigator(approach,0);return false;}
         }
         if(digTicks==0){
+            if(!tree.containsKey(trunk)){trunk=null;return false;}
+            if(!readyHands(m))return false;
             before=count;
             String name=Pilot.block(m,trunk);
             sapling=name.matches("minecraft:(oak|birch|spruce|cherry|acacia|jungle|dark_oak|pale_oak)_log")?name.substring(10,name.length()-4)+"_sapling":null;
         }
         if(m.level.getBlockState(trunk).isAir()){
             m.gameMode.stopDestroyBlock();digTicks=0;removed++;
+            harvest.add(Map.of("pos",trunk.toShortString(),"tool",SurvivalHands.item(p.getMainHandItem()),"remaining",tree.size()));
             if(sapling!=null&&m.level.getBlockState(trunk.below()).is(net.minecraft.tags.BlockTags.DIRT))roots.put(trunk,sapling);
             cut=trunk;trunk=null;waitDrop=0;message="等待原木掉落";
             return false;
         }
         var hit=Sense.mineHit(m,trunk);
-        if(Atlas.forbidden(trunk)||origin==null||trunk.distSqr(origin)>range()*range()||hit==null || !Pilot.block(m,trunk).endsWith("_log") || !p.onGround() || ++digTicks>160)
+        if(!tree.containsKey(trunk)||Atlas.forbidden(trunk)||origin==null||trunk.distSqr(origin)>range()*range()||hit==null || !Pilot.block(m,trunk).endsWith("_log") || !p.onGround() || ++digTicks>160)
             throw new IllegalStateException("树干被遮挡或挖掘超时");
         var d=hit.getLocation().subtract(p.getEyePosition());
         p.setYRot((float)Math.toDegrees(Math.atan2(-d.x,d.z)));
@@ -268,7 +320,7 @@ final class Gather implements RunStep {
         if(digTicks==1)m.gameMode.startDestroyBlock(trunk,hit.getDirection());
         else m.gameMode.continueDestroyBlock(trunk,hit.getDirection());
         if(digTicks%5==1)p.swing(InteractionHand.MAIN_HAND);
-        message="正在采集原木 "+count+" / "+want;
+        message=(bestAxe(m)>=0?"斧砍":"徒手采木")+" · 本树余 "+tree.size()+" · "+count+" / "+want;
         return false;
     }
 }

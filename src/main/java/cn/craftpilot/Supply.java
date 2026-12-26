@@ -11,7 +11,7 @@ final class Supply implements RunStep {
         "crafting_table","工作台","chest","箱子","furnace","熔炉");
     static boolean allowed(String goal,Directive d){
         return d.op().equals("craft") && d.n()==1 && NAMES.containsKey(d.item())
-            && Directive.fromScratch(goal) && (goal.contains(NAMES.get(d.item())) ||
+            && (Directive.fromScratch(goal)||d.item().endsWith("_axe")&&goal.strip().matches("(?:帮我|给我)?(?:做|制作|合成|造)(?:一把|1把|一个|1个)?(?:木斧|石斧)[。！!]?")) && (goal.contains(NAMES.get(d.item())) ||
                 goal.toLowerCase(Locale.ROOT).contains(d.item().replace('_',' ')));
     }
     record Stock(int logs,int boards,int sticks,int stone,boolean table,boolean pick){}

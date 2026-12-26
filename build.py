@@ -12,12 +12,19 @@ def build(src,out,name,resources=None,extra=''):
  if d.exists():shutil.rmtree(d)
  d.mkdir()
  if resources:shutil.copytree(resources,d,dirs_exist_ok=True)
+ if str(src)=='src/main/java':
+  import zipfile
+  with zipfile.ZipFile(cache/'lib/minecraft-26.2.jar') as game:
+   ids=sorted(x for x in game.namelist() if x.startswith('data/minecraft/recipe/') and x.endswith('.json'))
+   if not ids:raise RuntimeError("missing Minecraft recipe resources")
+   (d/'craftpilot-recipe-paths.txt').write_text(chr(10).join(ids),encoding='utf8')
+   print('Recipe paths',len(ids))
  subprocess.run([jdk/'javac','--release','25','-proc:none','-encoding','UTF-8','-cp',cp+extra,'-d',d,*pathlib.Path(src).rglob('*.java')],check=True)
  subprocess.run([jdk/'jar','--create','--file',name,'-C',d,'.'],check=True)
  return name
 if __name__=='__main__':
  prepare(True)
- mod=build('src/main/java','classes',dest/'CraftPilot-0.7.3+26.2.jar','src/main/resources',';'+str(cheesecake()))
+ mod=build('src/main/java','classes',dest/'CraftPilot-0.7.4+26.2.jar','src/main/resources',';'+str(cheesecake()))
  print(mod)
  if '--test' in sys.argv:
   build('tests/unit','unit',cache/'tests.jar',extra=';'+str(mod))
