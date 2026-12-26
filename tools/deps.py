@@ -1,5 +1,5 @@
 import hashlib,json,pathlib,urllib.request as req,concurrent.futures as cf,time,sys,os
-root=pathlib.Path(__file__).resolve().parent
+root=pathlib.Path(__file__).resolve().parents[1]
 cache=root/'.build'
 cache.mkdir(exist_ok=True)
 def cheesecake():

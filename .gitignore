@@ -1,12 +1,14 @@
 /*
 !/.gitignore
-!/*.py
-!/*.md
-!/*.html
+!/README.md
+!/docs/
+!/tools/
 !/*.cmd
 !/src/
 !/tests/
 !/snapshots/
+/snapshots/training/
+/Kaixin/
 **/__pycache__/
 *.pyc
 *.jsonl
