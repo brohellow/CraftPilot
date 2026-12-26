@@ -59,6 +59,19 @@ final class Atlas {
         for(var p:zones)if(p.distSqr(q)<=16)return true;
         return false;
     }
+    static boolean crossing(Minecraft m){
+        var p=m.player;
+        var delta=p.getDeltaMovement();
+        if(delta.horizontalDistanceSqr()<0.0001)return false;
+        var start=p.position();
+        var here=p.blockPosition();
+        for(int i=1;i<=4;i++){
+            var q=BlockPos.containing(start.add(delta.scale(i*.5)));
+            if(outside(q)&&!outside(here))return true;
+            for(var z:zones)if(q.distSqr(z)<=16&&q.distSqr(z)<here.distSqr(z))return true;
+        }
+        return false;
+    }
     static boolean restricted(){return !zones.isEmpty()||data.origin!=null&&data.radius!=null&&data.radius>0;}
     static int tick,warning;
     static void dangers(Minecraft m){

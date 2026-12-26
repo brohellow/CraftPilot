@@ -89,6 +89,7 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps,boolean c
     }
     static String problem(Throwable ex){
         while(ex instanceof CompletionException||ex instanceof ExecutionException)ex=ex.getCause();
+        if(ex instanceof CancellationException||ex instanceof InterruptedException)return "模型请求已取消";
         if(ex instanceof TimeoutException||ex instanceof HttpTimeoutException)return "模型等待超时";
         if(ex instanceof javax.net.ssl.SSLException)return "HTTPS 证书或握手失败";
         if(ex instanceof java.io.IOException)return "无法连接模型，请检查服务与 URL";
@@ -159,6 +160,17 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps,boolean c
             data.put("think",false);
             data.put("options",Map.of("temperature",0,"num_predict",cap));
             data.put("format","json");
+            if(!compatible&&(kind.equals("验收")||kind.equals("生存"))){
+                var choices=JsonParser.parseString(input).getAsJsonObject().get("choices");
+                var ids=new LinkedHashSet<String>();
+                if(choices.isJsonObject())ids.addAll(choices.getAsJsonObject().keySet());
+                else for(var v:choices.getAsJsonArray())ids.add(v.getAsString());
+                if(ids.isEmpty())return CompletableFuture.failedFuture(new IllegalStateException("没有可选动作"));
+                var props=new LinkedHashMap<String,Object>();
+                props.put("goal",Map.of("type","string","enum",ids));
+                if(kind.equals("生存")&&attempt==0)props.put("then",Map.of("type","array","items",Map.of("type","string","enum",RunAdvisor.preparation()),"maxItems",2));
+                data.put("format",Map.of("type","object","properties",props,"required",List.of("goal"),"additionalProperties",false));
+            }
         }
         data.put("messages",List.of(
             Map.of("role","system","content",prompt),Map.of("role","user","content",input)));

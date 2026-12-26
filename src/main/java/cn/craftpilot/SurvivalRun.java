@@ -23,6 +23,8 @@ final class SurvivalRun {
     private long coalRetry;
     private final String test;
     private String action="";
+    private boolean reviewing;
+    private final Map<String,Integer> blocked=new HashMap<>();
     private final Deque<String> planned=new ArrayDeque<>();
     private float actionHealth;
     private record Option(String description,Runnable run){}
@@ -213,7 +215,25 @@ final class SurvivalRun {
                 if(j.recorder.calls>=Math.min(Control.cfg.limit(),test.isEmpty()?128:32))return "本轮请求已达上限，暂停 · 未作额外判定";
                 var names=new LinkedHashMap<String,String>();
                 options(m).forEach((key,value)->names.put(key,value.description()));
-                if(!test.isEmpty()&&j.recorder.calls==Math.min(32,Control.cfg.limit())-1)names.keySet().retainAll(Set.of("pass","fail","inconclusive"));
+                names.keySet().removeIf(k->blocked.getOrDefault(k,0)>=2);
+                if(test.equals(Reports.LIGHT)){
+                    int logs=Workshop.usable(m,"log"),boards=Workshop.usable(m,"planks");
+                    boolean fuel=Workshop.usable(m,"fuel")>0,lit=Workshop.usable(m,"torch")>0;
+                    if(logs>=5||fuel&&(boards+4*logs>=2||count(m,"stick")>0)||lit)names.remove("wood");
+                    if(boards>=4||logs<=1&&!fuel&&boards>0||lit)names.remove("planks");
+                    if(fuel||lit)names.remove("charcoal");
+                    if(lit)names.remove("torch");
+                    if(logs*4+boards<4&&!Workshop.nearTable(m)&&count(m,"crafting_table")==0)names.remove("furnace");
+                    if(j.recorder.hasTorchEvent()&&!Combat.threat(m))reviewing=true;
+                }
+                if(test.startsWith("T03 模拟请求中断复核"))reviewing=true;
+                var verdicts=Set.of("pass","fail","inconclusive");
+                if(!test.isEmpty()&&(reviewing||j.recorder.calls==Math.min(32,Control.cfg.limit())-1))names.keySet().retainAll(verdicts);
+                else if(test.equals(Reports.FOREST)||test.equals(Reports.LIGHT)){
+                    names.keySet().removeAll(verdicts);
+                    if(test.equals(Reports.LIGHT))names.keySet().removeIf(k->!Set.of("wood","planks","furnace","charcoal","torch","place_torch","dark_ore","pause","defend","eat","retrieve","shore").contains(k)&&!k.startsWith("pickup_"));
+                    if(names.size()==1||j.recorder.calls>=16||test.equals(Reports.FOREST)&&j.recorder.calls>=8)names.put("review","结束采样，将已收集证据交给你复核");
+                }
                 start(m,test.isEmpty()?"等待模型决策":"等待模型验收",new RunAdvisor(advisor,j,names,test));
                 return null;
             }
@@ -227,6 +247,7 @@ final class SurvivalRun {
             }
             if(step instanceof RunAdvisor review){
                 action=review.decision();release(m);
+                if(action.equals("review")){reviewing=true;return null;}
                 if(action.equals("pause"))return "模型选择暂停";
                 if(!test.isEmpty()&&Set.of("pass","fail","inconclusive").contains(action)){
                     String verdict=switch(action){case "pass"->"通过";case "fail"->"未通过";default->"证据不足";};
@@ -246,6 +267,7 @@ final class SurvivalRun {
             if(label.equals("回收物资")){j.death=null;leg=0;}
             if(!(step instanceof Navigator)&&!label.equals("应对威胁")&&!label.equals("寻找下界要塞"))failed=0;
             release(m);delay=6;j.event(m,"已执行 "+label);
+            blocked.clear();again=0;lastFailure="";
             j.recorder.write(m,j,"result",action+" · "+label+" 已结束");
             return null;
         }catch(IllegalStateException ex){
@@ -254,7 +276,9 @@ final class SurvivalRun {
             Recovery.note(m,why);planned.clear();release(m);j.failures++;j.event(m,label+" · "+why);
             j.recorder.write(m,j,"failure",action+" · "+why);
             if(old instanceof RunAdvisor&&why.equals("现场变化，已废弃回复")){delay=6;return null;}
+            if(old instanceof RunAdvisor&&why.startsWith("模型请求已取消"))return "请求已取消，已释放控制";
             if(old instanceof RunAdvisor){j.lastAdvice=why;return "模型请求暂停 · "+why;}
+            if(!action.isEmpty()&&!Set.of("defend","eat","shore","douse","thaw","retreat").contains(action))blocked.merge(action,1,Integer::sum);
             if(why.equals(lastFailure))again++;else again=0;
             lastFailure=why;
             if(++failed>36||again>14||why.contains("背包已满")||why.contains("请留出背包空间")||why.contains("鼠标"))
@@ -285,6 +309,10 @@ final class SurvivalRun {
             if(m.player.isUnderWater())out.put("shore",new Option("上浮换气并上岸",()->start(m,"换气",new WaterCrossing(m.player.blockPosition()))));
             var exits=Recovery.exits(m);
             if(!exits.isEmpty()&&!m.player.isOnFire()&&!m.player.isUnderWater())out.put("retreat",new Option("退至复核路标",()->start(m,"撤退",new Atlas.Travel(exits.getFirst(),0))));
+            return out;
+        }
+        if(out.containsKey("defend")&&m.level.dimension()!=Level.END){
+            out.keySet().retainAll(Set.of("pause","pass","fail","inconclusive","defend","shore","home","return","base"));
             return out;
         }
         int required=Combat.returnMeals(m),food=Combat.availableFood(m);
@@ -358,8 +386,11 @@ final class SurvivalRun {
         boolean furnace=Smelter.nearby(m)||count(m,"furnace")>0;
         if(logs>0)out.put("planks",new Option("转1原木为木板",()->craft(m,"planks",count(m,"planks")+4)));
         if(!furnace&&stone>=8)out.put("furnace",new Option("制作熔炉",()->craft(m,"furnace",1)));
-        if(furnace&&logs>0&&boards>0){
-            int batch=Math.min(4,Math.min(logs,boards));
+        int stickReserve=Workshop.usable(m,"stick")>0?0:2;
+        int smeltable=Math.min(4,Math.min(logs,boards));
+        while(smeltable>0&&boards-smeltable+4*(logs-smeltable)<stickReserve)smeltable--;
+        if(furnace&&smeltable>0){
+            int batch=smeltable;
             out.put("charcoal",new Option("木板烧"+batch+"原木",()->start(m,"烧制木炭",new Smelter("log","charcoal",count(m,"charcoal")+batch))));
         }
         if(fuel>0&&(boards+logs*4>=2||count(m,"stick")>0)){

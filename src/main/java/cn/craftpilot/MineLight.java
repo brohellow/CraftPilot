@@ -68,7 +68,7 @@ final class MineLight {
                 last=pending;
                 if(Pilot.run!=null){
                     var j=Pilot.run.j;j.torchesPlaced++;
-                    if(j.recorder!=null)j.recorder.write(m,j,"torch",Map.of("beforeLight",beforeLight,
+                    if(j.recorder!=null)j.recorder.write(m,j,"torch",Map.of("beforeLight",beforeLight,"block",Pilot.block(m,pending),"position",pending.toShortString(),
                         "blockLight",m.level.getBrightness(LightLayer.BLOCK,pending),"consumed",before-Workshop.count(m,"torch")));
                 }
                 if(branch&&Sense.solo(m))Atlas.mark(m,"岔路_"+pending.getX()+"_"+pending.getY()+"_"+pending.getZ(),pending,true);
@@ -109,17 +109,20 @@ final class MineLight {
             message="矿道亮度 "+light(m)+" / 15 · 取出火把";
             for(int i=0;i<9;i++){
                 var stack=p.getInventory().getItem(i);
-                if(item(stack).equals("torch") && stack.getCustomName()==null){
+                if(item(stack).equals("torch") && stack.getCustomName()==null&&!ProtectedStacks.locked(stack)){
                     p.getInventory().setSelectedSlot(i);return true;
                 }
             }
-            equip=Workshop.equipPlain("torch",previous==8?7:9);
+            int slot=-1;
+            for(int i=8;i>=0;i--)if(i!=previous&&!Control.cfg.protectedSlots.contains(i)&&!ProtectedStacks.locked(p.getInventory().getItem(i))){slot=i;break;}
+            if(slot<0)throw new IllegalStateException("没有可放置火把的未锁定快捷栏");
+            equip=Workshop.equipPlain("torch",slot+1);
             return true;
         }
-        if(!item(p.getMainHandItem()).equals("torch")||p.getMainHandItem().getCustomName()!=null){
+        if(ProtectedStacks.locked(p.getMainHandItem())||!item(p.getMainHandItem()).equals("torch")||p.getMainHandItem().getCustomName()!=null){
             cancel(m);cooldown=15;return false;
         }
-        beforeLight=light(m);pending=hit.getBlockPos().above();wait=0;before=Workshop.count(m,"torch");
+        pending=hit.getBlockPos().above();beforeLight=m.level.getBrightness(LightLayer.BLOCK,pending);wait=0;before=Workshop.count(m,"torch");
         message="放置火把并核对亮度";
         try { use(m,hit); }
         catch(IllegalStateException rejected){cancel(m);cooldown=15;}

@@ -21,12 +21,31 @@ public final class Hud {
             g.text(m.font,m.font.plainSubstrByWidth(f==null?"当前没有等待中的模型请求":ModelTransport.status(f),right-10),8,37,0xffaee7f8);
         }
         }
-        if(!Control.cfg.route||System.currentTimeMillis()-Navigator.updated>350||Navigator.preview.isEmpty())return;
+        long now=System.currentTimeMillis();
+        boolean route=now-Navigator.updated<=350&&!Navigator.preview.isEmpty();
+        boolean pickup=DropPickup.previewBox!=null&&now<=DropPickup.previewUntil;
+        if(!Control.cfg.route||!route&&!pickup)return;
         var camera=m.gameRenderer.mainCamera();
         var matrix=camera.getViewRotationProjectionMatrix(new org.joml.Matrix4f());
         var eye=camera.position();
         var vector=new org.joml.Vector4f();
         int midX=g.guiWidth()/2,midY=g.guiHeight()/2;
+        if(pickup){
+            var box=DropPickup.previewBox.inflate(1+m.player.getBbWidth()/2,0,1+m.player.getBbWidth()/2);
+            for(int j=0;j<26;j++){
+                double t=(j%6)/6.0;
+                double x=switch(j/6){case 0->box.minX+t*box.getXsize();case 1->box.maxX;case 2->box.maxX-t*box.getXsize();default->box.minX;};
+                double z=switch(j/6){case 0->box.minZ;case 1->box.minZ+t*box.getZsize();case 2->box.maxZ;default->box.maxZ-t*box.getZsize();};
+                double y=box.minY+.05;
+                if(j>=24){var v=j==24?box.getCenter():DropPickup.previewStand;x=v.x;y=v.y+(j==24?.34:.07);z=v.z;}
+                vector.set((float)(x-eye.x),(float)(y-eye.y),(float)(z-eye.z),1);matrix.transform(vector);
+                if(!(vector.w>.3f)||Math.abs(vector.x)>=vector.w||Math.abs(vector.y)>=vector.w)continue;
+                int u=midX+Math.round(midX*vector.x/vector.w),v=midY-Math.round(midY*vector.y/vector.w);
+                if(v<28||v>g.guiHeight()-38||Math.abs(u-midX)<12&&Math.abs(v-midY)<12)continue;
+                int size=j<24?1:2;g.fill(u-size,v-size,u+size,v+size,j==24?0xffffcc69:j==25?0xff77ffb7:0xb26bdafa);
+            }
+        }
+        if(!route)return;
         int i=0;
         for(var q:Navigator.preview){
             if(++i>16)break;

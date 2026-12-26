@@ -73,11 +73,27 @@ final class Quarry implements RunStep {
             try{if(Files.isRegularFile(f)&&Files.size(f)<128000)return Optional.ofNullable(Journal.JSON.fromJson(Files.readString(f),ReturnPath.class));}
             catch(Exception ignored){}return Optional.empty();
         }).orElse(null);
-        if(r==null||!id.equals(r.item)||!dimension.equals(r.dimension)||r.amount!=amount||r.route==null||r.route.size()<2||r.route.size()>530||!camp.equals(r.route.getFirst().pos()))return;
-        BlockPos prev=camp;
-        for(var point:r.route){
+        if(r==null||!id.equals(r.item)||!dimension.equals(r.dimension)||r.amount!=amount||r.route==null||r.route.size()<2||r.route.size()>530 )return;
+        if(r.route.stream().anyMatch(Objects::isNull))throw new IllegalStateException("矿道记录不完整");
+        int resume=-1;
+        for(int i=0;i<r.route.size();i++)if(camp.equals(r.route.get(i).pos()))resume=i;
+        if(resume<0){
+            if(camp.distSqr(r.route.getFirst().pos())>9||!Recovery.safe(m,r.route.getFirst().pos()))return;
+            resume=0;
+        }
+        if(resume>0){
+            trail.clear();camp=r.route.getFirst().pos();
+            for(int i=0;i<=resume;i++){
+                var node=r.route.get(i).pos();
+                if(!m.level.isInWorldBounds(node)||!m.level.getWorldBorder().isWithinBounds(node)||Atlas.forbidden(node)||
+                    i>0&&node.distSqr(r.route.get(i-1).pos())>9)throw new IllegalStateException("返回矿道记录不安全");
+                remember(node);
+            }
+        }
+        BlockPos prev=m.player.blockPosition();
+        for(var point:r.route.subList(resume,r.route.size())){
             var q=point.pos();
-            if(!m.level.isInWorldBounds(q)||!m.level.getWorldBorder().isWithinBounds(q)||prev.distSqr(q)>9||Atlas.forbidden(q)){outbound.clear();return;}
+            if(!m.level.isInWorldBounds(q)||!m.level.getWorldBorder().isWithinBounds(q)||prev.distSqr(q)>9||Atlas.forbidden(q)){outbound.clear();throw new IllegalStateException("矿道路线已越界，请核对检查点");}
             if(!q.equals(prev))outbound.addLast(q);prev=q;
         }
     }
@@ -86,7 +102,7 @@ final class Quarry implements RunStep {
         if(outbound.isEmpty()){save(restockPath(),null);return false;}
         var next=outbound.peekFirst();
         if(m.player.blockPosition().distSqr(next)>9||!Recovery.safe(m,next)||!forbidden.isEmpty()){
-            outbound.clear();save(restockPath(),null);message="旧矿道已变化，停在最近安全节点";return false;
+            outbound.clear();throw new IllegalStateException("旧矿道已变化，停在最近安全节点，请核对路线");
         }
         message="补给后沿已核实矿道返回 · 剩余 "+outbound.size();walk(next);return true;
     }
@@ -234,7 +250,7 @@ final class Quarry implements RunStep {
         boolean pick=state.requiresCorrectToolForDrops();
         for(int i=0;i<36;i++) {
             var stack=inv.getItem(i);String name=item(stack);
-            if(stack.isEmpty() || Vitals.worn(stack) || stack.isEnchanted() || stack.getCustomName()!=null)continue;
+            if(stack.isEmpty() || ProtectedStacks.locked(stack) || Vitals.worn(stack) || stack.isEnchanted() || stack.getCustomName()!=null)continue;
             if(pick ? !name.endsWith("_pickaxe") || !stack.isCorrectToolForDrops(state) : !name.endsWith("_shovel"))continue;
             int value=switch(name.split("_",2)[0]) {
                 case "wooden" -> 1;

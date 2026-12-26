@@ -6,7 +6,7 @@ import net.minecraft.client.Minecraft;
 final class Intent {
     static final String NUM="[零一二两三四五六七八九十0-9]{1,3}";
     static String digits(String g){
-        var matcher=Pattern.compile("[零一二两三四五六七八九十]+(?=个|根|块|支|组|次|轮|项|格|把|份|颗|瓶|原木|木头|火把)").matcher(g);
+        var matcher=Pattern.compile("[零一二两三四五六七八九十]+(?=步|点|个|根|块|支|组|次|轮|项|格|把|份|颗|瓶|原木|木头|火把)").matcher(g);
         return matcher.replaceAll(m->{
             var s=m.group().replace('两','二');int t=s.indexOf('十');var cn="零一二三四五六七八九";
             if(t<0)return s.length()==1?""+cn.indexOf(s):s;

@@ -14,6 +14,11 @@ final class RunAdvisor implements RunStep {
         遇险优先自卫、上岸、进食，优先恢复中断的矿道和熔炼。制作自动处理工作台、木板、木棍。
         暗处采矿会尝试插火把。备12支，低于4支补充，没煤用木板烧原木。
         """;
+    private static final String COLLECT="""
+        当前是实机采样，先执行任务。每轮只选 choices 中一个动作代号，输出 {"goal":"代号"}。尚未收集证据时应选择可执行的游戏动作。
+        A01 需要分别拾取四种原木。G01 需要采木、制作熔炉、用木板烧木炭、做火把并在暗处插火把。已有6根原木足够，工作台用4块木板，另需木板作燃料与木棍。每轮核对背包和上次动作，避免重复已经完成的操作。
+        完成采样、已无法推进或操作反复失败时选择 review 进入独立判定。遇险可 pause。此阶段不要输出判定。
+        """;
     private static final String TEST="""
         pickup事件含步行、疾跑、跳跃次数或时长及实际寻路检查节点数nodes。用背包变化确认拾取。
         只完成test。参考initial、inventoryChanges、recent和本轮放置计数判断。物品减少不代表使用，torch事件有消耗与光照证据。
@@ -26,6 +31,7 @@ final class RunAdvisor implements RunStep {
         """;
     private static final Set<String> PREP=Set.of("wood","planks","wooden_pickaxe","mine_stone_material","stone_pickaxe",
         "stone_sword","furnace","charcoal","torch","smelt","iron_pickaxe","iron_sword","cook","bow","arrows","bucket","eyes");
+    static Set<String> preparation(){return new TreeSet<>(PREP);}
     private final List<String> queue=new ArrayList<>();
     List<String> planned(){return List.copyOf(queue);}
     private String parseReply(String raw){
@@ -116,6 +122,28 @@ final class RunAdvisor implements RunStep {
             if(!test.isEmpty()){context.put("test",test);context.put("evidence",log.evidence());context.put("initial",log.baseline());context.put("stages",log.stages());context.put("inventoryChanges",log.changes());}
             log.calls++;log.write(m,j,"request",options.keySet());sent=System.nanoTime();
             String guidance=test.isEmpty()?PLAN+"then可用代号 "+String.join(",",new TreeSet<>(PREP)):TEST;
+            if(test.startsWith("T03 模拟请求中断复核")){
+                context.clear();context.put("test",test);context.put("choices",options);
+                guidance="这是独立中断测试。只根据 test 给出的30刻实测移动、按键、活动状态判断取消是否生效。不要考虑采矿、背包等无关事项。仅输出一个 goal，从 pass、fail、inconclusive 选择。";
+            }
+            if((test.equals(Reports.FOREST)||test.equals(Reports.LIGHT))){
+                boolean collecting=options.keySet().stream().anyMatch(k->!Set.of("pass","fail","inconclusive").contains(k));
+                context.remove("stage");context.remove("stages");
+                if(collecting){
+                    guidance=COLLECT;
+                    context.remove("initial");context.remove("evidence");context.put("recent",log.recent(true));
+                    context.put("pickupEvents",log.tries);
+                }else{
+                    guidance=TEST+"当前只作验收判定，使用 choices 中恰好一个代号。"+(test.equals(Reports.FOREST)?
+                        "A01逐个核对oak_log、birch_log、spruce_log、jungle_log四种的入包与地形，少任何一项都不允许通过。":
+                        "G01必须有本轮烧制、制作和放置事件与实际光照变化。");
+                    if(test.equals(Reports.LIGHT)){
+                        context.clear();context.put("test",test);context.put("initial",log.baseline());
+                        context.put("evidence",log.lightEvidence());context.put("final",log.snapshot(m,j));context.put("choices",options);
+                        guidance="你是独立验收员。只判断 test 的实测结果，不执行游戏动作。evidence 按时间排列，change 是每一步真实背包增减。核对无煤开局、原木获取、制作熔炉、木板与原木消耗及木炭增加、火把合成、火把消耗、放置方块 ID 与同一位置放置前后方块光照。beforeLight 和 blockLight 是放置点的前后光照。按证据选择 pass、fail 或 inconclusive。只返回一个 goal。";
+                    }
+                }
+            }
             guard=new Control.Guard(m);
             if(attempt>0&&test.isEmpty())guidance="仅从 choices 选一个当前可行动作，只返回一个 goal，不输出 then。";
             answer=brain.ask(BASE+guidance,JSON.toJson(context),128,test.isEmpty()?"生存":"验收",attempt).orTimeout(Control.cfg.deadline,TimeUnit.SECONDS);

@@ -278,6 +278,13 @@ final class Dashboard extends PilotScreen {
                 if(box!=null&&minecraft.level.isLoaded(box.pos())&&Pilot.block(minecraft,box.pos()).equals(box.block()))
                     for(var e:a.stock.entrySet())if(a.places.containsKey(e.getKey())&&a.places.get(e.getKey()).pos().equals(box.pos()))stock=e.getValue();
                 if(missing.isEmpty())list.add("按当前配方与库存，材料已备齐");
+                else if(!OrderSupply.allocation(missing,stock).isEmpty()&&plan.stream().allMatch(d->d.op().equals("craft"))){
+                    btn(95,184,94,"按缺口取料",()->{
+                        var step=new OrderSupply(minecraft,plan);
+                        var job=new Mission(minecraft,"按缺口取料");job.direct(step);
+                        minecraft.gui.setScreen(null);Pilot.job=job;
+                    });
+                }
                 for(var e:missing.entrySet()){
                     String id=e.getKey();int n=e.getValue();int available=0;
                     for(var entry:stock.entrySet())if(entry.getKey().equals(id)||ProtectedStacks.group(entry.getKey()).equals(id))available+=entry.getValue();

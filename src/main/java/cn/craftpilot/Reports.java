@@ -23,7 +23,7 @@ final class Reports {
     static String str(JsonObject r,String key){return r.has(key)?r.get(key).getAsString():"未知";}
     static long num(JsonObject r,String key){return r.has(key)?r.get(key).getAsLong():-1;}
     static class Group{
-        int n,ok,fail,miss,unknown,retries,length,broken,empty;long sent,cap,generated;long total,headers,first,bytes,firstN,nodes,stuck,calls,tries,got;
+        long ticks,worst,slow;int n,ok,fail,miss,unknown,retries,length,broken,empty;long sent,cap,generated;long total,headers,first,bytes,firstN,nodes,stuck,calls,tries,got;
         void add(JsonObject r,boolean latency){
             n++;
             if(latency){
@@ -37,6 +37,11 @@ final class Reports {
                 switch(str(r,"verdict")){case "pass"->ok++;case "fail"->fail++;case "inconclusive"->miss++;default->unknown++;}
                 total+=num(r,"elapsedMs");calls+=num(r,"calls");nodes+=num(r,"nodes");stuck+=num(r,"stuck");
                 tries+=num(r,"tries");got+=num(r,"got");
+                if(r.has("assistantTicks")){
+                    var detail=r.getAsJsonObject("assistantTicks");
+                    ticks+=Math.max(0,num(detail,"ticks"));slow+=Math.max(0,num(detail,"above2ms"));
+                    worst=Math.max(worst,num(detail,"worstMicros"));
+                }
             }
         }
     }
@@ -109,6 +114,7 @@ final class Reports {
                 }else{
                     out.add("通过 "+g.ok+" 未过 "+g.fail+" 证据不足 "+g.miss+" 无判定 "+g.unknown);
                     out.add("均耗"+g.total/g.n+"ms 请求"+g.calls+" 卡住"+g.stuck+" 节点"+g.nodes+" 入包"+g.got+"/"+g.tries);
+                    if(g.ticks>0)out.add("助手峰值 "+g.worst+" μs · 超2ms "+g.slow+"/"+g.ticks+" 刻");
                 }
             });
             if(out.isEmpty())out.add("尚无可用样本");return List.copyOf(out);

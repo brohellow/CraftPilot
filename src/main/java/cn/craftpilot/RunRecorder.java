@@ -29,8 +29,13 @@ final class RunRecorder {
     private final long start=System.nanoTime();
     private String verdict="unjudged";
     private final List<Object> evidence=new ArrayList<>();
+    private boolean torchEvent;
+    boolean hasTorchEvent(){return torchEvent;}
     Object evidence(){return evidence;}
+    private final List<Object> lightEvents=new ArrayList<>();
+    Object lightEvidence(){return List.copyOf(lightEvents);}
     RunRecorder(Minecraft m,Journey j,Brain brain,String test){
+        Perf.resetFrames();
         model=brain==null?"offline":brain.model();
         initialTorches=j.torchesPlaced;
         initial=snapshot(m,j);
@@ -82,8 +87,11 @@ final class RunRecorder {
             if(d.get("nodes") instanceof Number n)nodes+=n.intValue();
         }
         if(type.equals("stuck"))stuck++;
+        if(objective.equals(Reports.LIGHT)&&Set.of("result","interrupted","failure").contains(type)&&lightEvents.size()<16)
+            lightEvents.add(Map.of("action",detail,"change",row.getOrDefault("inventoryDelta",Map.of())));
         if(type.equals("verdict"))verdict=detail.toString();
         if(!objective.isEmpty()&&(type.equals("pickup")||type.equals("torch"))){
+            if(type.equals("torch")){torchEvent=true;lightEvents.add(detail);}
             evidence.add(detail);if(evidence.size()>16)evidence.removeFirst();
         }
         if(type.equals("stop")&&!objective.isEmpty()){
@@ -91,7 +99,7 @@ final class RunRecorder {
             summary.put("scene",scene);summary.put("case",objective.split(" ")[0].matches("[A-T][0-9]{2}")?objective.split(" ")[0]:"自定");
             summary.put("time",Instant.now().toString());summary.put("model",model);summary.put("version",Control.VERSION);summary.put("verdict",verdict);
             summary.put("elapsedMs",(System.nanoTime()-start)/1000000);summary.put("calls",calls);summary.put("tries",tries);
-            summary.put("got",got);summary.put("nodes",nodes);summary.put("stuck",stuck);summary.put("file",file.getFileName().toString());
+            summary.put("assistantTicks",Perf.frames());summary.put("got",got);summary.put("nodes",nodes);summary.put("stuck",stuck);summary.put("file",file.getFileName().toString());
             Journal.append(Reports.dir.resolve("comparisons.jsonl"),JSON.toJson(summary));
         }
         row.put("type",type);row.put("detail",detail);row.put("phase",j.phase);

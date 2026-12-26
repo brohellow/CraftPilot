@@ -22,6 +22,7 @@ final class ProtectedStacks {
         return Control.cfg.protectedItems.contains(key(stack));
     }
     static String group(String id){
+        if(id.contains(":"))return id;
         if(id.endsWith("_log")||id.equals("crimson_stem")||id.equals("warped_stem"))return "log";
         if(id.endsWith("_planks"))return "planks";
         return switch(id){

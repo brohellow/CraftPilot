@@ -20,7 +20,7 @@ final class ModelLab {
             if(!Pilot.active()||!cancelled&&++wait>120)RunTest.done(m,"LAB interruption window closed");
             return;
         }
-        if(m.player==null||m.level==null||!m.isWindowActive()||com.mojang.blaze3d.platform.InputConstants.isKeyDown(m.getWindow(),74)){
+        if(m.player==null||m.level==null||(!m.isWindowActive()&&!Control.lab(m))||com.mojang.blaze3d.platform.InputConstants.isKeyDown(m.getWindow(),74)){
             RunTest.done(m,"LAB interrupted by user");return;
         }
         if(origin.distanceToSqr(m.player.position())>.01)moving++;
@@ -32,7 +32,7 @@ final class ModelLab {
         if(active)Pilot.stop(m,"结束断流观察窗口");
         String evidence="T03 模拟请求中断复核。首个等待中的请求已取消。观察30刻，移动刻数="+moving+"，操作键按下刻数="+held+
             "，观察结束时任务活动="+active+"。仅判断中断后是否停止并释放按键，不推断真实网络状态。";
-        Pilot.survive(m,true,evidence);phase=2;
+        Control.cfg.calls=3;Pilot.survive(m,true,evidence);phase=2;
     }
     static java.util.concurrent.CompletableFuture<?> ready;
     static void advance(Minecraft m,String mode){

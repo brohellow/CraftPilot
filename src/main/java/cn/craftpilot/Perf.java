@@ -5,6 +5,14 @@ import net.minecraft.client.Minecraft;
 /** CPU time slices are cooperative. The client thread, never a worker, reads live level state. */
 final class Perf {
     static long worst;
+    private static long slowest,framesTotal,overBudget;
+    static void resetFrames(){slowest=framesTotal=overBudget=0;}
+    static void frame(long start){
+        long micros=(System.nanoTime()-start)/1000;
+        slowest=Math.max(slowest,micros);framesTotal++;
+        if(micros>2000)overBudget++;
+    }
+    static Map<String,Long> frames(){return Map.of("ticks",framesTotal,"worstMicros",slowest,"above2ms",overBudget);}
     private static long window=-1,windowStart,recorded;
     private static int frames,over;
     static long slice(){return System.nanoTime()+1_450_000L;}

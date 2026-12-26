@@ -9,21 +9,38 @@ conf=json.loads((base/"config"/"craftpilot.json").read_text("utf-8-sig"))
 from urllib.parse import urlparse
 host=urlparse(conf["endpoint"])
 if host.scheme!="https" and host.hostname not in ("localhost","127.0.0.1","::1"):raise SystemExit("拒绝不安全的模型地址")
-print("仅使用保存的模型",conf["model"],"服务地址",conf["endpoint"])
+
 print("会新建独立测试存档，最多 32 次请求，可能计费。不会读取正式背包或运行旧版断言。")
 cli=argparse.ArgumentParser()
 cli.add_argument("--scene",choices=["1","2","3"])
+cli.add_argument("--baseline",action="store_true",help="使用本地归档的 0.7.1 进行同场景对照，仅限本机 Qwen")
+cli.add_argument("--qwen",action="store_true",help="仅使用本机 Ollama qwen3:8b")
 cli.add_argument("--stored",action="store_true",help="只读取该地址及模型对应的 Windows 本机保管凭据")
 args=cli.parse_args()
+if args.qwen:
+ conf=dict(endpoint="http://127.0.0.1:11434/api/chat",model="qwen3:8b",keyEnv="CRAFTPILOT_API_KEY",maxSteps=16,compatible=False)
+ host=urlparse(conf["endpoint"])
+print("仅使用模型",conf["model"],"主机",host.hostname)
 choice=args.scene or input("输入 1 林地拾取，2 木炭照明，3 模拟请求中断，其他退出 > ").strip()
 if choice not in ("1","2","3"):raise SystemExit()
 mode={"1":"lab-forest","2":"lab-light","3":"lab-fault"}[choice]
 work=cache/("pilot-sandbox-"+mode+"-"+str(time.time_ns()))
 work.mkdir();(work/"mods").mkdir();(work/"config").mkdir()
 prepare(True);smart_loader()
-mod=dest/"CraftPilot-0.7.1+26.2.jar"
+mod=dest/"CraftPilot-0.7.2+26.2.jar"
+lab_src=pathlib.Path("tests/smoke")
+if args.baseline:
+ if not args.qwen:raise SystemExit("对照仅允许本机 Qwen")
+ import zipfile
+ mod=dest/"CraftPilot-0.7.1+26.2.jar"
+ archive=dest/"CraftPilot-0.7.1-source.zip"
+ if hashlib.sha256(mod.read_bytes()).hexdigest()!="c4d5d2502936f382193534b57a25ec75371576845f2f7825157e00a2aa508846" or hashlib.sha256(archive.read_bytes()).hexdigest()!="8eed36f9c1f8a83d8c511faeb69ab9af245dcf72058bef38d9e84b72b48f3375":raise SystemExit("历史构建不匹配")
+ lab_src=work/"baseline-src";lab_src.mkdir()
+ with zipfile.ZipFile(archive) as z:
+  for name in z.namelist():
+   if name.startswith("tests/smoke/") and name.endswith(".java"):(lab_src/pathlib.PurePosixPath(name).name).write_bytes(z.read(name))
 shutil.copy2(mod,work/"mods");shutil.copy2(cheesecake(),work/"mods")
-build("tests/smoke","model-lab-build",work/"mods/check.jar","tests/resources",";"+str(mod))
+build(lab_src,"model-lab-build",work/"mods/check.jar","tests/resources",";"+str(mod))
 env=os.environ.copy()
 env.pop("CRAFTPILOT_API_KEY",None)
 if host.hostname not in ("localhost","127.0.0.1","::1"):
@@ -43,7 +60,7 @@ if host.hostname not in ("localhost","127.0.0.1","::1"):
  if not key:raise SystemExit("已取消")
  conf["keyEnv"]="CRAFTPILOT_API_KEY";env["CRAFTPILOT_API_KEY"]=key
 (work/"config"/"craftpilot.json").write_text(json.dumps({k:conf[k] for k in ("model","endpoint","keyEnv","maxSteps","compatible") if k in conf}),encoding="utf8")
-(work/"options.txt").write_text("version:0\nlang:zh_cn\nonboardAccessibility:false\nrenderDistance:6\nsimulationDistance:5\nmaxFps:50\n")
+(work/"options.txt").write_text("version:0\nlang:zh_cn\nonboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:6\nsimulationDistance:5\nmaxFps:50\n")
 cp=str(cache/"smart-loader/*")+";"+ ";".join(str(p) for p in (cache/"lib").glob("*.jar") if not p.name.startswith(("fabric-loader-","sponge-mixin-","asm-")))
 args=[jdk/"java","-Xmx2400m","--enable-native-access=ALL-UNNAMED","-Dpilot.sandbox=true","-Dpilot.run="+mode,"-cp",cp,"net.fabricmc.loader.impl.launch.knot.KnotClient","--gameDir",str(work),"--version","26.2","--assetsDir",str(assets),"--assetIndex","32","--accessToken","0","--username","PilotTest","--uuid",uuid.uuid4().hex,"--userType","legacy","--width","960","--height","540"]
 print("独立记录目录",work/"CraftPilotMemory"/"records")
@@ -55,5 +72,8 @@ if p.exists():
   print("原样记录",row)
   target=base/"CraftPilotMemory"/"records"
   target.mkdir(parents=True,exist_ok=True)
+  name=json.loads(row).get("file","")
+  if re.fullmatch(r"[0-9]+-[0-9a-f-]+[.]jsonl",name) and (p.parent/name).is_file() and not (target/name).exists():
+   with (target/name).open("xb") as dest_file:dest_file.write((p.parent/name).read_bytes())
   with (target/"comparisons.jsonl").open("a",encoding="utf8") as out:out.write(row+"\n")
 else:print("没有收到模型判定。保留本次日志。")

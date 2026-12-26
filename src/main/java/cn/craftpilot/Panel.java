@@ -48,7 +48,7 @@ final class Panel extends PilotScreen {
     private void run(int mode){
         String s=input.getValue().strip();s=Control.cfg.aliases.getOrDefault(s,s);
         if(s.isBlank()){info="请先输入任务";return;}
-        if(mode!=2&&s.matches("先回家|先回基地|只做一半|换成橡木|追加.+")){
+        if(mode!=2&&s.matches("先回家|先回基地|只做一半|换成橡木|追加.+|(?:插入|删除|移到)第.+步.*")){
             try{
                 var edited=Mission.edit(minecraft,s);
                 onClose();Pilot.job=edited;

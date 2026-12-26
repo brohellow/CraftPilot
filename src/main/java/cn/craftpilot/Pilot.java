@@ -34,19 +34,27 @@ public final class Pilot {
     public static boolean mining(){return (run!=null && run.mining())||(task!=null && task.mining!=null)||(job!=null&&job.mining());}
     static boolean active(){return task!=null||job!=null||run!=null||crew!=null;}
     public static void tick(Minecraft m) {
+        if(!active()){advanceTick(m);return;}
+        long begin=System.nanoTime();
+        try{advanceTick(m);}finally{Perf.frame(begin);}
+    }
+    private static void advanceTick(Minecraft m) {
         try {
             var future=pending();
             if(Control.intercept(m,future))return;
             if(crew!=null){String end=crew.advance(m);if(end!=null)stop(m,end);return;}
             if(m.player!=null&&m.level!=null&&Sense.solo(m)&&m.gui.screen()==null&&!m.isPaused()){
                 if(active()||Control.cfg.mapIdle)Atlas.observe(m);
-                if(active())Atlas.dangers(m);
+                if(active()){
+                      Atlas.dangers(m);
+                      if(Atlas.restricted()&&Atlas.crossing(m)){stop(m,"前方进入禁区或超出边界，已停止移动");return;}
+                  }
             }
             if(run!=null){
                 last=m.player;
                 boolean open=InputConstants.isKeyDown(m.getWindow(),75),brake=InputConstants.isKeyDown(m.getWindow(),74);
                 boolean pressed=open&&!k,halt=brake&&!j;k=open;j=brake;
-                if(halt||!m.isWindowActive()){stop(m,halt?"已急停":"窗口已切出，通关暂停");return;}
+                if(halt||!m.isWindowActive()&&!Control.lab(m)){stop(m,halt?"已急停":"窗口已切出，通关暂停");return;}
                 if(pressed && m.player!=null && (m.gui.screen()==null || run.ownsScreen(m))){
                     stop(m,"打开面板，已保存通关进度");Journal.flush();m.gui.setScreen(new RunScreen());return;
                 }

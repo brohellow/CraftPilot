@@ -17,8 +17,8 @@ def bundle():
         "ec2b233ffd0d382aae9e623f281908753131db91dd35d37a3f9b485a1a5e063b")
     gpl=asset("GPL-3.0.txt","https://www.gnu.org/licenses/gpl-3.0.txt",
         "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986")
-    base=root/"dist"/"CraftPilot-0.7.1+26.2.jar"
-    out=base.with_name("CraftPilot-All-0.7.1+26.2.jar")
+    base=root/"dist"/"CraftPilot-0.7.2+26.2.jar"
+    out=base.with_name("CraftPilot-All-0.7.2+26.2.jar")
     with zipfile.ZipFile(base) as core,zipfile.ZipFile(src) as sources,zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED) as jar:
         meta=json.loads(core.read("fabric.mod.json"))
         nested="META-INF/jars/"+addon.name

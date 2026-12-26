@@ -11,7 +11,7 @@ import net.minecraft.world.phys.*;
 import com.mojang.blaze3d.platform.InputConstants;
 
 final class Control {
-    static final String VERSION="0.7.1";
+    static final String VERSION="0.7.2";
     static class Settings {
         boolean shareMemory=false,allowBed=true,mapIdle=false;
         boolean pause=true,preview=false,manual=true,side=true,labels=true,route=true,speech=false;
@@ -89,6 +89,10 @@ final class Control {
             g.centeredText(font,"收到回复后重新核对现场  ·  J 急停",width/2,height/2+8,0xffefefef);
         }
     }
+    static boolean lab(Minecraft m){
+        return Boolean.getBoolean("pilot.sandbox")&&m.gameDirectory.getName().startsWith("pilot-sandbox-lab-")
+            &&System.getProperty("pilot.run","").matches("lab-(forest|light|fault)")&&Sense.solo(m);
+    }
     static int thaw;
     static boolean previewNext;
     static boolean takePreview(){boolean b=previewNext;previewNext=false;return b;}
@@ -108,7 +112,7 @@ final class Control {
         }
         if(screen instanceof Waiting w){
             if(cfg.manual&&manual(m)){Pilot.stop(m,"手动操作已接管");return true;}
-            if(InputConstants.isKeyDown(m.getWindow(),74)||!m.isWindowActive()||!Sense.solo(m)){
+            if(InputConstants.isKeyDown(m.getWindow(),74)||(!m.isWindowActive()&&!lab(m))||!Sense.solo(m)){
                 Pilot.stop(m,"已取消等待");return true;
             }
             if(w.future.isDone()||w.future!=f){m.gui.setScreen(null);thaw=2;}
@@ -119,7 +123,7 @@ final class Control {
         if(screen==null&&cfg.manual&&manual(m)){
             Pilot.stop(m,"手动操作已接管");return true;
         }
-        if(f!=null&&!f.isDone()&&screen==null&&cfg.pause&&Sense.solo(m)&&m.isWindowActive()&&!InputConstants.isKeyDown(m.getWindow(),74)){
+        if(f!=null&&!f.isDone()&&screen==null&&cfg.pause&&Sense.solo(m)&&(m.isWindowActive()||lab(m))&&!InputConstants.isKeyDown(m.getWindow(),74)){
             m.gui.setScreen(new Waiting(f));return true;
         }
         return false;

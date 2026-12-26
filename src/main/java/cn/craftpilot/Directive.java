@@ -28,7 +28,7 @@ record Directive(String op,String item,int n,int x,int y,int z){
         if(goal.contains("报价"))text.append("读取村民报价用 offers villager。");
         if(local(goal).stream().anyMatch(d->d.op().equals("ride")))text.append("只返回用户已指定的载具目的地 user_ride，无需参数。");
         var fixed=local(goal);
-        if(fixed.size()>1&&(goal.startsWith("订单")||goal.startsWith("批量制作")))text.append("订单内容已在本地核对，若可行只返回一个 user_order 步骤。");
+        if(fixed.size()>1&&(goal.startsWith("如果")||goal.startsWith("当")||goal.startsWith("订单")||goal.startsWith("批量制作")))text.append("订单内容已在本地核对，若可行只返回一个 user_order 步骤。");
         if(fixed.size()==1&&!fixed.getFirst().op().equals("waypoint"))text.append("用户已有精确动作，如现场允许请只返回一个 op 为 user_order 的步骤，将按原参数执行。");
         if(community)text.append("follow 填生物ID，n为跟随秒数1..60。");
         if(goal.matches(".*(收割|农场|收菜|农田|收获|剪羊毛|挤奶|牛奶|整理|背包).*"))
@@ -63,7 +63,7 @@ record Directive(String op,String item,int n,int x,int y,int z){
         JsonArray arr=JsonParser.parseString(raw).getAsJsonObject().getAsJsonArray("steps");
         if(arr==null || arr.size()>16 || arr.isEmpty())throw new IllegalArgumentException("任务无法分解为已支持的动作");
         var out=new ArrayList<Directive>();
-        if((goal.startsWith("订单")||goal.startsWith("批量制作"))&&arr.size()==1&&arr.get(0).getAsJsonObject().get("op").getAsString().equals("user_order")){
+        if((goal.startsWith("如果")||goal.startsWith("当")||goal.startsWith("订单")||goal.startsWith("批量制作"))&&arr.size()==1&&arr.get(0).getAsJsonObject().get("op").getAsString().equals("user_order")){
             var order=local(goal);if(order.isEmpty()||order.stream().anyMatch(d->!d.valid()))throw new IllegalArgumentException("请核对订单");return order;
         }
         for(var entry:arr){
@@ -122,6 +122,9 @@ record Directive(String op,String item,int n,int x,int y,int z){
     }
     static List<Directive> local(String goal){
         String g=Intent.digits(goal.strip()).replaceAll("\\s+","");
+        if(g.startsWith("如果")||g.startsWith("当")){var rule=TaskCondition.parse(g);return rule==null?List.of():rule.steps();}
+        if(g.matches("(?:在脚边)?(?:放|插|放置)(?:1支|一支)?火把"))return List.of(make("act","torch",1));
+        if(PointAction.names.containsKey(g))return List.of(make("point",PointAction.names.get(g),1));
         var support=SupplyActions.local(g);if(!support.isEmpty())return support;
         if(g.matches("先回家|先回基地"))return List.of(make("home","base",1));
         if(g.startsWith("订单")||g.startsWith("批量制作")){

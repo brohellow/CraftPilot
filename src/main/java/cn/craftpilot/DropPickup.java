@@ -9,6 +9,10 @@ import net.minecraft.world.phys.AABB;
 /** Walk into vanilla pickup range. The caller checks its own inventory, even if the entity disappeared. */
 final class DropPickup implements RunStep {
     private static final int BUDGET=96;
+    static AABB previewBox;
+    static net.minecraft.world.phys.Vec3 previewStand;
+    static long previewUntil;
+    private static DropPickup showing;
     final ItemEntity item;
     private final SprintLine.Keys controls=new SprintLine.Keys();
     private Navigator detour;
@@ -65,6 +69,7 @@ final class DropPickup implements RunStep {
         if(detour!=null){detour.cancel(m);detour=null;}
     }
     public void cancel(Minecraft m){
+        if(showing==this){showing=null;previewBox=null;previewStand=null;previewUntil=0;}
         stop(m);
         if(recorded||initial<0||m.player==null||m.level==null)return;
         recorded=true;
@@ -121,6 +126,10 @@ final class DropPickup implements RunStep {
         var grid=new Navigator.Terrain(m.level);
         var here=p.blockPosition();
         var center=shared!=null?shared:box.getCenter();
+        if(Control.cfg.route){
+            showing=this;previewBox=box;previewStand=shared!=null?shared:detour!=null&&!Navigator.preview.isEmpty()?net.minecraft.world.phys.Vec3.atBottomCenterOf(Navigator.preview.getLast()):center;
+            previewUntil=System.currentTimeMillis()+300;
+        }
         if(!item.onGround()&&item.getDeltaMovement().y<-.02){
             var v=item.getDeltaMovement();var pos=center;
             for(int i=0;i<6;i++){
