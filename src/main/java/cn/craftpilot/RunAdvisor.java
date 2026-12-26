@@ -29,7 +29,7 @@ final class RunAdvisor implements RunStep {
     private final List<String> queue=new ArrayList<>();
     List<String> planned(){return List.copyOf(queue);}
     private String parseReply(String raw){
-        if(!test.isEmpty()||raw==null||raw.length()>256)return parse(raw,options.keySet());
+        if(!test.isEmpty()||raw==null||raw.length()>2048)return parse(raw,options.keySet());
         try{
             var o=JsonParser.parseString(raw).getAsJsonObject();
             var tail=o.remove("then");
@@ -50,9 +50,9 @@ final class RunAdvisor implements RunStep {
     private final String test;
     private CompletableFuture<String> answer;
     private String result;
-    private long sent;
+    private long sent;private int attempt;
     RunAdvisor(Brain brain,Journey journey,Map<String,String> options,String test){
-        this.brain=brain;j=journey;this.options=options;this.test=test;
+        this.brain=brain;j=journey;this.options=new LinkedHashMap<>(options);this.test=test;
     }
     static boolean local(Brain b){return b!=null && b.loopback();}
     static boolean available(Brain b){return b!=null && b.ready();}
@@ -63,7 +63,7 @@ final class RunAdvisor implements RunStep {
     }
     static String parse(String raw,Set<String> allowed){
         try{
-            if(raw==null||raw.length()>128)return null;
+            if(raw==null||raw.length()>2048)return null;
             var o=JsonParser.parseString(raw).getAsJsonObject();
             if(o.size()!=1||!o.get("goal").getAsJsonPrimitive().isString())return null;
             String value=o.get("goal").getAsString();
@@ -95,10 +95,16 @@ final class RunAdvisor implements RunStep {
         if(!available(brain))throw new IllegalStateException("模型不可用，请检查设置");
         if(answer==null){
             var log=j.recorder;
+            int cap=Math.min(Control.cfg.limit(),test.isEmpty()?128:32);
+            if(log.calls>=cap)throw new IllegalStateException("已达请求或费用上限");
+            if(!test.isEmpty()&&log.calls+1==cap)options.keySet().retainAll(Set.of("pass","fail","inconclusive"));
             var context=log.snapshot(m,j);
             var stage=RunGuide.stage(m,j);
             context.put("stage",stage.title+"。"+stage.tip);
-            if(log.calls==0||stage==RunGuide.PORTAL)context.put("route",RunGuide.route());
+            if(attempt==0&&test.isEmpty()&&(log.calls==0||stage==RunGuide.PORTAL))context.put("route",RunGuide.route());
+            if(test.isEmpty()){
+                for(String key:List.of("dragon","returned","deaths","placedThisSession"))if(Boolean.FALSE.equals(context.get(key))||Integer.valueOf(0).equals(context.get(key)))context.remove(key);
+            }
             context.putAll(Vitals.snapshot(m));
             if(stage==RunGuide.PORTAL)context.put("portalChecklist",Map.of("foodNeed",Math.max(0,3-Combat.foodCount(m)),"igniterNeed",Math.max(0,1-count(m,"flint_and_steel")),"armorMissing",RunGuide.armorGap(m),"minHealth",14,"minHunger",14));
             context.put("daylight",m.level.isBrightOutside());if(options.keySet().stream().anyMatch(k->k.contains("hunt")||k.contains("food")||k.contains("pearl")))context.put("visibleSources",visible(m));
@@ -106,19 +112,29 @@ final class RunAdvisor implements RunStep {
             context.put("logs",count(m,"log"));context.put("planks",count(m,"planks"));
             context.put("stone",count(m,"stone_material"));context.put("furnaceNearby",Smelter.nearby(m));
             context.put("tableNearby",Workshop.nearTable(m));context.put("recent",log.recent(test.isEmpty()));
-            context.put("choices",options);
-            if(!test.isEmpty()){context.put("test",test);context.put("evidence",log.evidence());context.put("initial",log.baseline());context.put("inventoryChanges",log.changes());}
+            if(test.isEmpty()&&attempt>0)context.put("choices",options.keySet());else context.put("choices",options);
+            if(!test.isEmpty()){context.put("test",test);context.put("evidence",log.evidence());context.put("initial",log.baseline());context.put("stages",log.stages());context.put("inventoryChanges",log.changes());}
             log.calls++;log.write(m,j,"request",options.keySet());sent=System.nanoTime();
             String guidance=test.isEmpty()?PLAN+"then可用代号 "+String.join(",",new TreeSet<>(PREP)):TEST;
             guard=new Control.Guard(m);
-            answer=brain.ask(BASE+guidance,JSON.toJson(context),128,test.isEmpty()?"生存":"验收").orTimeout(45,TimeUnit.SECONDS);
+            if(attempt>0&&test.isEmpty())guidance="仅从 choices 选一个当前可行动作，只返回一个 goal，不输出 then。";
+            answer=brain.ask(BASE+guidance,JSON.toJson(context),128,test.isEmpty()?"生存":"验收",attempt).orTimeout(Control.cfg.deadline,TimeUnit.SECONDS);
             return false;
         }
         if(guard.stale(m)){answer.cancel(true);throw new IllegalStateException("现场变化，已废弃回复");}
         if(!answer.isDone())return false;
-        try{result=parseReply(answer.join());}
-        catch(RuntimeException ex){throw new IllegalStateException(Brain.problem(ex));}
-        if(result==null)throw new IllegalStateException("模型未返回有效动作");
+        try{
+            result=parseReply(answer.join());
+            if(result==null)throw new IllegalStateException("invalid_json");
+        }catch(RuntimeException ex){
+            int cap=Math.min(Control.cfg.limit(),test.isEmpty()?128:32);
+            if(ModelTransport.retry(ex)&&attempt<Control.cfg.retries&&j.recorder.calls<cap&&brain.equals(Pilot.brain)){
+                attempt++;queue.clear();answer=null;
+                j.recorder.write(m,j,"retry",Map.of("attempt",attempt,"reason",ModelTransport.reason(ex)));
+                Pilot.notice(m,Brain.problem(ex)+" · 原模型重试 "+attempt);return false;
+            }
+            throw new IllegalStateException(Brain.problem(ex)+(j.recorder.calls>=cap?" · 已达请求上限":""));
+        }
         j.aiDecisions++;j.lastAdvice=brain.model()+" → "+result;
         j.recorder.write(m,j,"decision",Map.of("goal",result,"then",planned(),"ms",(System.nanoTime()-sent)/1000000));
         j.event(m,j.lastAdvice);return true;

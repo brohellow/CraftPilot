@@ -19,7 +19,7 @@ final class Care implements RunStep {
         if(op.equals("milk")){m.options.keyUse.setDown(false);if(m.player!=null&&m.gameMode!=null&&m.player.isUsingItem())m.gameMode.releaseUsingItem(m.player);}
     }
     static boolean sick(Minecraft m){
-        var p=m.player;return p.hasEffect(MobEffects.POISON)||p.hasEffect(MobEffects.WITHER)||p.hasEffect(MobEffects.HUNGER)||p.hasEffect(MobEffects.WEAKNESS);
+        var p=m.player;return p.hasEffect(MobEffects.BLINDNESS)||p.hasEffect(MobEffects.MINING_FATIGUE)||p.hasEffect(MobEffects.SLOWNESS)||p.hasEffect(MobEffects.NAUSEA)||p.hasEffect(MobEffects.POISON)||p.hasEffect(MobEffects.WITHER)||p.hasEffect(MobEffects.HUNGER)||p.hasEffect(MobEffects.WEAKNESS);
     }
     public boolean tick(Minecraft m){
         var p=m.player;

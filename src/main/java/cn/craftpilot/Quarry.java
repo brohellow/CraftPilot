@@ -58,6 +58,38 @@ final class Quarry implements RunStep {
     private final MineLight lamps=new MineLight();
     private BlockPos behind;
     private boolean carriedLight;
+    private final Deque<BlockPos> outbound=new ArrayDeque<>();
+    private String supplyReason="";
+    private Path restockPath(){return checkpoint.resolveSibling(checkpoint.getFileName()+"."+id+".restock");}
+    private void markRestock(String reason){
+        if(checkpoint==null||limited||destination!=null||trail.size()<2)return;
+        supplyReason=reason;outbound.clear();
+        save(restockPath(),new ReturnPath(id,amount,dimension,trail.stream().map(Journey.Point::new).toList()));
+    }
+    private void reloadRoute(Minecraft m){
+        if(limited||checkpoint==null||Workshop.count(m,id)>=amount||m.player.getFoodData().getFoodLevel()<=8||m.player.getInventory().getFreeSlot()<0||Workshop.usable(m,"torch")<4)return;
+        var file=restockPath();
+        var r=SAVED.computeIfAbsent(file,f->{
+            try{if(Files.isRegularFile(f)&&Files.size(f)<128000)return Optional.ofNullable(Journal.JSON.fromJson(Files.readString(f),ReturnPath.class));}
+            catch(Exception ignored){}return Optional.empty();
+        }).orElse(null);
+        if(r==null||!id.equals(r.item)||!dimension.equals(r.dimension)||r.amount!=amount||r.route==null||r.route.size()<2||r.route.size()>530||!camp.equals(r.route.getFirst().pos()))return;
+        BlockPos prev=camp;
+        for(var point:r.route){
+            var q=point.pos();
+            if(!m.level.isInWorldBounds(q)||!m.level.getWorldBorder().isWithinBounds(q)||prev.distSqr(q)>9||Atlas.forbidden(q)){outbound.clear();return;}
+            if(!q.equals(prev))outbound.addLast(q);prev=q;
+        }
+    }
+    private boolean followRestock(Minecraft m){
+        while(!outbound.isEmpty()&&m.player.blockPosition().equals(outbound.peekFirst()))outbound.removeFirst();
+        if(outbound.isEmpty()){save(restockPath(),null);return false;}
+        var next=outbound.peekFirst();
+        if(m.player.blockPosition().distSqr(next)>9||!Recovery.safe(m,next)||!forbidden.isEmpty()){
+            outbound.clear();save(restockPath(),null);message="旧矿道已变化，停在最近安全节点";return false;
+        }
+        message="补给后沿已核实矿道返回 · 剩余 "+outbound.size();walk(next);return true;
+    }
     private Navigator nav;
     private DropPickup collecting;
     private Workshop equip;
@@ -223,7 +255,7 @@ final class Quarry implements RunStep {
             if(state.requiresCorrectToolForDrops()) {
                 if(destination!=null || camp.equals(m.player.blockPosition()))
                     throw new IllegalStateException("缺少可采下该方块的普通镐，请补充工具或耐久");
-                toolsExhausted=true;returning=true;stopDig(m);saveTrail();
+                markRestock("镐耐久不足");toolsExhausted=true;returning=true;stopDig(m);saveTrail();
                 message="工具耐久不足，先回营地补充镐";return false;
             }
             if(!m.player.getMainHandItem().isDamageableItem())return true;
@@ -324,8 +356,11 @@ final class Quarry implements RunStep {
         if(!returning){returning=true;route.clear();search=null;saveTrail();message="材料已齐，沿矿道返回";}
         if(nav!=null){navigate(m);return false;}
         if(m.player.blockPosition().equals(camp) && m.player.onGround()){
-            if(checkpoint!=null){save(checkpoint,null);checkpoint=null;}
-            message=toolsExhausted?"已返回营地，需要补充镐":"已携带 "+Workshop.count(m,id)+" 个 "+id+" 返回";
+            if(checkpoint!=null){
+                if(!limited&&Workshop.count(m,id)>=amount)save(restockPath(),null);
+                save(checkpoint,null);checkpoint=null;
+            }
+            message=!supplyReason.isEmpty()?"已返营 · "+supplyReason+" · 备好工具、食物、空位与4支火把后续做":toolsExhausted?"已返回营地，需要补充镐":"已携带 "+Workshop.count(m,id)+" 个 "+id+" 返回";
             cancel(m);return true;
         }
         while(!trail.isEmpty() && trail.peekLast().equals(m.player.blockPosition()))trail.removeLast();
@@ -474,8 +509,9 @@ final class Quarry implements RunStep {
                     int down=Math.clamp(here.getY()-level,0,8);
                     var dir=DIR[(steps/24+failures)%4];
                     if(Control.cfg.mineMode==2)dir=DIR[(steps/64+failures)%4];
-                    if(Control.cfg.mineMode==3){down=0;dir=DIR[(steps/8+failures)%4];}
-                    var goal=here.relative(dir,8).below(down);
+                    int span=limited?8:Control.cfg.mineLength;
+                    if(Control.cfg.mineMode==3){down=0;dir=DIR[(steps/span+failures)%4];}
+                    var goal=here.relative(dir,span).below(Math.min(down,span));
                     search=new Search(m,here,goal,1.5,false);
                 }
             }
@@ -567,7 +603,7 @@ final class Quarry implements RunStep {
                 var sample=targets.iterator().next().defaultBlockState();
                 if(Workshop.count(m,id)<amount && sample.requiresCorrectToolForDrops() && tool(m,sample)==null)
                     throw new IllegalStateException("缺少可采下 "+id+" 的普通镐，请先补充工具");
-                if(id.equals("obsidian") && Workshop.count(m,id)<amount)caster=PoolCaster.optional(m);
+                reloadRoute(m);if(outbound.isEmpty()&&id.equals("obsidian") && Workshop.count(m,id)<amount)caster=PoolCaster.optional(m);
             }
         }
         if(caster!=null) {
@@ -593,12 +629,19 @@ final class Quarry implements RunStep {
             lamps.returning(returning);
             if(lamps.tick(m,behind)){message=lamps.status();return false;}
             if(!returning && destination==null && carriedLight && Workshop.usable(m,"torch")==0 && MineLight.dark(m)){
-                message="火把用尽，返回营地补给";return goHome(m);
+                markRestock("火把用尽");message="火把用尽，返回营地补给";return goHome(m);
             }
         }
         if(destination!=null && p.blockPosition().distSqr(destination)<=radius*radius){cancel(m);return true;}
         if(destination==null && (returning || Workshop.count(m,id)>=amount))return goHome(m);
+        if(destination==null&&!limited&&camp.distSqr(p.blockPosition())>=Control.cfg.mineRadius*Control.cfg.mineRadius){
+            supplyReason="已达矿井范围";return goHome(m);
+        }
+        if(destination==null&&!limited&&trail.size()>1&&(p.getInventory().getFreeSlot()<0||p.getFoodData().getFoodLevel()<=8)){
+            markRestock(p.getInventory().getFreeSlot()<0?"背包已满":"饱食度偏低");return goHome(m);
+        }
         if(p.getInventory().getFreeSlot()<0)throw new IllegalStateException("背包已满，请留出背包空间后继续采矿");
+        if(!returning&&!outbound.isEmpty()&&followRestock(m))return false;
         if(localCoal && steps>=8)return goHome(m);
         if(limited && steps>=24)throw new IllegalStateException("已达补料采矿范围，请检查矿道后继续");
         if(drop!=null && pickup(m))return false;

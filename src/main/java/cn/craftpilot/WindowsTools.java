@@ -17,13 +17,25 @@ final class WindowsTools {
         var proc=new ProcessBuilder(exe.toString(),"-NoLogo","-NoProfile","-NonInteractive","-WindowStyle","Hidden","-Command",code)
             .redirectError(ProcessBuilder.Redirect.DISCARD).start();
         try{
-            try(var out=proc.getOutputStream()){out.write((input+"\n").getBytes(StandardCharsets.UTF_8));}
+            var writer=CompletableFuture.runAsync(()->{
+                try(var out=proc.getOutputStream()){out.write((input+"\n").getBytes(StandardCharsets.UTF_8));}
+                catch(java.io.IOException e){throw new CompletionException(e);}
+            },Thread::startVirtualThread);
             var output=CompletableFuture.supplyAsync(()->{
                 try{return proc.getInputStream().readNBytes(32768);}catch(java.io.IOException e){throw new CompletionException(e);}
             });
             if(!proc.waitFor(deadline,TimeUnit.SECONDS)||proc.exitValue()!=0)throw new IllegalStateException("本机组件不可用");
+            writer.get(1,TimeUnit.SECONDS);
             return new String(output.get(2,TimeUnit.SECONDS),StandardCharsets.UTF_8).strip();
         }finally{if(proc.isAlive())proc.destroyForcibly();}
+    }
+    static String dictate(byte[] pcm)throws Exception{
+        return run("Add-Type -AssemblyName System.Speech; $s=[System.Speech.Recognition.SpeechRecognitionEngine]::new(); "+
+            "$a=[IO.MemoryStream]::new([Convert]::FromBase64String([Console]::ReadLine())); try { "+
+            "$s.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new()); "+
+            "$f=[System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(16000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono); "+
+            "$s.SetInputToAudioStream($a,$f); $r=$s.Recognize(); if($r){[Console]::Write($r.Text)} } finally { $s.Dispose(); $a.Dispose() }",
+            Base64.getEncoder().encodeToString(pcm),14);
     }
     static String voice()throws Exception{
         return run("Add-Type -AssemblyName System.Speech; $s=[System.Speech.Recognition.SpeechRecognitionEngine]::new(); try { $s.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new()); $s.SetInputToDefaultAudioDevice(); $r=$s.Recognize([TimeSpan]::FromSeconds(6)); if($r){[Console]::Write($r.Text)} } finally { $s.Dispose() }","",14);

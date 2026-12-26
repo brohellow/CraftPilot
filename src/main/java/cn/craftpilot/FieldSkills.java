@@ -19,6 +19,7 @@ final class FieldSkills {
         int n=d.n();String id=d.item();
         if(n<1||n>64||id.isBlank())return false;
         return switch(d.op()){
+            case "supply"->SupplyActions.valid(d);
             case "target"->n==1&&TargetWork.names.containsValue(id);
             case "machine"->n==1&&id.matches("[a-z0-9_]{1,18}__[a-z0-9_]{1,18}");
             case "rotation"->n==1&&id.equals("farm");
@@ -54,7 +55,7 @@ final class FieldSkills {
         if(g.matches("(?s).*(禁止|不许|别|不要|不能|不准|without|do not|don't).*")&&
                 Set.of("mine","hunt","farm","feed","deposit","take","fish").contains(d.op()))return false;
         return switch(d.op()){
-            case "machine","rotation","village","earn","survey","gear","care","station","target","trade","fleet","sortbox","haul"->Directive.local(goal).equals(List.of(d));
+            case "supply","machine","rotation","village","earn","survey","gear","care","station","target","trade","fleet","sortbox","haul"->Directive.local(goal).equals(List.of(d));
             case "shelter"->g.contains("避难所")&&!g.matches(".*(不要|不建|别|禁止).*");
             case "offers"->g.contains("报价");
             case "follow"->g.matches("(?s).*(跟随|跟着|跟上|跟踪|follow).*");
@@ -76,6 +77,7 @@ final class FieldSkills {
     static RunStep create(Minecraft m,Directive d){
         String id=d.item();int n=d.n();
         return switch(d.op()){
+            case "supply"->SupplyActions.create(d);
             case "target"->id.equals("pass")?new Passage():new TargetWork(id);
             case "machine"->new Integration(id);
             case "rotation"->new Rotation();

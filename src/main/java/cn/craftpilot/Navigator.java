@@ -21,6 +21,24 @@ final class Navigator implements RunStep {
     private Terrain memo;
     static List<BlockPos> preview=List.of();
     static long updated;
+    private int conflicts;
+    static void showPath(Iterable<BlockPos> source){
+        if(!Control.cfg.route)return;
+        var points=new ArrayList<BlockPos>(24);
+        for(var q:source){points.add(q.immutable());if(points.size()==24)break;}
+        preview=List.copyOf(points);updated=System.currentTimeMillis();
+    }
+    static void showLine(BlockPos start,BlockPos end){
+        if(!Control.cfg.route)return;
+        int dx=end.getX()-start.getX(),dy=end.getY()-start.getY(),dz=end.getZ()-start.getZ();
+        int n=Math.max(Math.max(Math.abs(dx),Math.abs(dz)),Math.abs(dy));
+        var points=new ArrayList<BlockPos>();
+        for(int i=1;i<=Math.min(n,24);i++){
+            double r=(double)i/n;
+            points.add(start.offset((int)Math.round(r*dx),(int)Math.round(r*dy),(int)Math.round(r*dz)));
+        }
+        preview=points;updated=System.currentTimeMillis();
+    }
     private final BlockPos destination;
     private final double radius;
     private final Set<Edge> blocked = new HashSet<>();
@@ -138,6 +156,13 @@ final class Navigator implements RunStep {
         }
         settled = 0;
 
+        if(remote!=null&&Atlas.restricted())return replan(m,false);
+        if(remote==null&&straight==null&&forward){
+            var o=m.options;
+            boolean competing=o.keyLeft.isDown()||o.keyRight.isDown()||o.keyDown.isDown()||o.keyAttack.isDown()||o.keyUse.isDown();
+            conflicts=competing?conflicts+1:0;
+            if(conflicts>=3)return fail(m,"其他输入正在控制移动，方舟已释放按键");
+        }
         if(p.onGround()&&(remote!=null||straight!=null||forward)){
             if(!here.equals(previous)){
                 reversals=here.equals(penultimate)?reversals+1:0;
@@ -148,6 +173,7 @@ final class Navigator implements RunStep {
         }
         // Keep precise short approaches and the final stop under local control.
         if(straight!=null){
+            if(ticks%4==0)showLine(here,destination);
             if(straight.advance(m,grid)){message=straight.status();return false;}
             releaseEngine(m);
             return false;
@@ -167,6 +193,7 @@ final class Navigator implements RunStep {
             keys(m, false, false);
             if (!p.onGround() || p.getDeltaMovement().horizontalDistance() > 0.06) return false;
             if (!grid.stand(here)) return fail(m,"起点不是安全的完整地面");
+            if(radius==0&&Atlas.forbidden(destination))return fail(m,"目标在禁区或活动范围之外");
             if (here.distSqr(destination) > (96+radius)*(96+radius))
                 return fail(m,"目标太远，请分段前往（每段最多 96 格）");
             if (radius == 0 && !grid.stand(destination))
@@ -211,7 +238,7 @@ final class Navigator implements RunStep {
             legTicks = 0;
         }
 
-        if(Control.cfg.route&&ticks%4==0){preview=route.stream().limit(24).toList();updated=System.currentTimeMillis();}
+        if(ticks%4==0)showPath(route);
         BlockPos next = route.peek();
         if (!grid.stand(next) || !grid.transition(from,next)) return replan(m,false);
         if (++legTicks > 48 || here.distSqr(next)>9) return replan(m,true);
@@ -320,7 +347,7 @@ final class Navigator implements RunStep {
             if(offset(q)>0&&feet.getFluidState().isEmpty())
                 return open(q.above())&&open(q.above(2))&&(slab(q)||feet.getBlock() instanceof net.minecraft.world.level.block.TrapDoorBlock||
                     world.getBlockState(q.below()).isFaceSturdy(world,q.below(),Direction.UP)&&!AVOID.contains(world.getBlockState(q.below()).getBlock()));
-            if (Atlas.forbidden(q)||!world.getWorldBorder().isWithinBounds(q) || !open(q) || !open(q.above())) return false;
+            if (!open(q) || !open(q.above())) return false;
             var floor=q.below();
             var state=world.getBlockState(floor);
             if(state.getBlock() instanceof net.minecraft.world.level.block.TrapDoorBlock&&state.getFluidState().isEmpty()
@@ -363,8 +390,9 @@ final class Navigator implements RunStep {
             return step(grid,budget,a->a.distSqr(goal)<=radius*radius);
         }
         List<BlockPos> step(Grid grid,int budget,java.util.function.Predicate<BlockPos> reached) {
+            long deadline=Perf.slice();int batch=0;
             while (!open.isEmpty() && visited < MAX_NODES) {
-                if (budget-- <= 0) return null;
+                if (budget-- <= 0||(++batch&7)==0&&Perf.expired(deadline)) return null;
                 var node=open.remove();
                 BlockPos a=node.pos;
                 if (node.cost!=best.get(a)) continue;

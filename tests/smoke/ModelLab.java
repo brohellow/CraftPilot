@@ -55,7 +55,7 @@ final class ModelLab {
                         level.setBlockAndUpdate(root.below(),Blocks.DIRT.defaultBlockState());
                         for(int h=0;h<3;h++)level.setBlockAndUpdate(root.above(h),Blocks.OAK_LOG.defaultBlockState());
                         for(int a=-1;a<=1;a++)for(int b=-1;b<=1;b++)
-                            level.setBlockAndUpdate(root.offset(a,3,b),Blocks.OAK_LEAVES.defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT,true));
+                            level.setBlockAndUpdate(root.offset(a,3,b),Blocks.OAK_LEAVES.defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.DISTANCE,1));
                     }
                     for(var stack:List.of(new ItemStack(Items.STONE_PICKAXE),new ItemStack(Items.STONE_SWORD),new ItemStack(Items.COBBLESTONE,8)))
                         user.getInventory().add(stack);

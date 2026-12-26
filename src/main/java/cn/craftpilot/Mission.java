@@ -18,14 +18,33 @@ final class Mission {
         if(replacement.isEmpty())throw new IllegalStateException("没有剩余步骤");
         if((transfer!=null||destination!=null)&&!replacement.getFirst().equals(remaining().getFirst()))
             throw new IllegalStateException("有未结算的移动或存取，请先完成第一步");
-        use(replacement);index=0;showPreview=false;checkpoint("计划已确认");
+        boolean modified=!remaining().equals(replacement);
+        use(replacement);
+        if(modified){edited=true;more=false;}
+        index=0;showPreview=false;checkpoint("计划已确认");
     }
     final Object level;
     private final float hp;
     private final BlockPos anchor;
     private final net.minecraft.core.Direction facing;
     private int index,age,next,epoch,repairs;
-    private boolean designing,complete;
+    private boolean designing,complete,edited;
+    boolean restoreHaul;
+    private Map<String,Integer> orderStart;
+    private static Map<String,Integer> inventory(Minecraft m){
+        var bag=new TreeMap<String,Integer>();
+        for(int i=0;i<36;i++){var s=m.player.getInventory().getItem(i);if(!s.isEmpty())bag.merge(SurvivalHands.item(s),s.getCount(),Integer::sum);}
+        return bag;
+    }
+    private void orderReport(Minecraft m,String status){
+        if(orderStart==null||m.player==null||m.level!=level)return;
+        var actual=inventory(m);var delta=new TreeMap<>(actual);
+        orderStart.forEach((k,v)->delta.merge(k,-v,Integer::sum));delta.entrySet().removeIf(e->e.getValue()==0);
+        var products=new TreeMap<String,Integer>();
+        for(var d:plan)if(d.op().equals("craft"))products.put(d.item(),Workshop.count(m,d.item()));
+        var report=Map.of("status",status,"products",products,"inventoryDelta",delta,"completed",completed,"remaining",remaining());
+        Journal.save(Journal.project(world).resolve("order-report.json"),report);event("orderReport",report);
+    }
     private List<Directive> plan=List.of();
     private CompletableFuture<String> request;
     private Control.Guard guard;
@@ -59,18 +78,52 @@ final class Mission {
     private boolean usedMemory;
     private Brain planner;
     private int replans;
+    private int transportTries;
+    private String lastPrompt,lastInput;
+    private int lastLimit;
+    private void send(Brain b,String prompt,String input,int limit){
+        planner=b;lastPrompt=prompt;lastInput=input;lastLimit=limit;transportTries=0;
+        permit();request=b.ask(prompt,input,limit);
+    }
     private final List<String> completed=new ArrayList<>();
     private final Path record=Journal.HOME.resolve("records").resolve(System.currentTimeMillis()+"-"+UUID.randomUUID()+"-task.jsonl");
     void event(String type,Object detail){
         Journal.append(record,JSON.toJson(Map.of("time",java.time.Instant.now().toString(),"type",type,"detail",detail,
             "model",planner==null?"local":planner.model(),"step",index,"age",age)));
     }
-    record Save(String goal,List<Directive> plan,int index,int[] destination,String status,boolean complete,Map<String,Integer> initial,Storage.Snapshot transfer,boolean more,int stage,String authority,List<String> completed,int requests){}
+    record Save(String goal,List<Directive> plan,int index,int[] destination,String status,boolean complete,Map<String,Integer> initial,Storage.Snapshot transfer,boolean more,int stage,String authority,List<String> completed,int requests,Map<String,Integer> bag,boolean edited){}
     Mission(Minecraft m,String g){
         goal=g;rules=new Intent(m,g);
         for(var d:Directive.local(g))if(d.op().equals("pickup")||d.op().equals("gather"))rules.initial.put(d.item(),Workshop.count(m,d.item()));Atlas.load(m);world=Journal.world(m);level=m.level;hp=m.player.getHealth();anchor=m.player.blockPosition().immutable();facing=m.player.getDirection();
     }
     private Path path(){return Journal.project(world).resolve("task.json");}
+    static Mission edit(Minecraft m,String command){
+        if(command.startsWith("先回")){
+            var step=new Mission(m,"回家");step.direct(new Atlas.Travel(Atlas.at(m,"家"),0));return step;
+        }
+        var old=resume(m);
+        if(old.transfer!=null||old.destination!=null)throw new IllegalStateException("请先结算移动或搬运");
+        var list=new ArrayList<>(old.remaining());boolean changed=false;
+        if(command.startsWith("追加")){
+            String added=command.substring(2).replaceFirst("^[：:]","");var extra=Directive.local(added);
+            if(extra.isEmpty()||extra.stream().anyMatch(d->!Set.of("craft","equip","pickup","sort").contains(d.op())))
+                throw new IllegalStateException("追加支持明确的制作、装备、拾取和整理指令");
+            list.addAll(old.rules.normalize(m,extra));changed=true;
+        }else for(int i=0;i<list.size();i++){
+            var d=list.get(i);if(!Set.of("craft","mine","gather","pickup").contains(d.op()))continue;
+            if(command.equals("只做一半")&&d.n()>1){
+                int have=Workshop.count(m,d.item());if(have>=d.n())continue;
+                list.set(i,Directive.make(d.op(),d.item(),have+(d.n()-have+1)/2));changed=true;
+            }else if(command.equals("换成橡木")&&d.op().equals("craft")&&d.item().equals("planks")){
+                list.set(i,Directive.make("craft","oak_planks",d.n()));changed=true;
+            }else if(command.equals("换成橡木")&&d.op().equals("pickup")&&d.item().equals("log")){
+                list.set(i,Directive.make("pickup","oak_log",d.n()));changed=true;
+            }
+        }
+        if(!changed)throw new IllegalStateException("当前步骤无法按这条要求改口");
+        old.use(list);old.index=0;old.showPreview=true;old.more=false;old.edited=true;
+        old.event("edit",command);return old;
+    }
     static Mission resume(Minecraft m){
         try{
             Journal.flush();
@@ -79,10 +132,17 @@ final class Mission {
             var save=JSON.fromJson(Files.readString(path),Save.class);
             if(save.complete || save.plan==null || save.plan.isEmpty() || save.index<0 || save.index>=save.plan.size())
                 throw new IllegalStateException("此世界没有待续任务");
-            if(Set.of("feed","farm","fish","milk","shear","trade","fleet","haul","sortbox","station","care","gear","village","earn","rotation","machine").contains(save.plan.get(save.index).op())||
+            if(Set.of("feed","farm","fish","milk","shear","trade","fleet","supply","sortbox","station","care","gear","village","earn","rotation","machine").contains(save.plan.get(save.index).op())||
                 save.transfer==null&&Set.of("deposit","take").contains(save.plan.get(save.index).op()))
                 throw new IllegalStateException("请核对数量后重新发起该操作，避免重复执行");
-            var job=new Mission(m,save.goal);if(save.initial!=null)job.rules.initial.putAll(save.initial);job.use(save.plan);job.index=save.index;job.transfer=save.transfer;job.more=save.more;job.stage=save.stage;job.requests=save.requests;
+            var job=new Mission(m,save.goal);
+            job.edited=save.edited;job.restoreHaul=save.plan.get(save.index).op().equals("haul");
+            if(save.bag!=null&&!inventory(m).equals(save.bag)){
+                var diff=new TreeMap<>(inventory(m));save.bag.forEach((k,v)->diff.merge(k,-v,Integer::sum));diff.entrySet().removeIf(e->e.getValue()==0);
+                job.event("resumeInventoryDelta",diff);
+                Control.previewNext=true;
+            }
+            if(save.initial!=null)job.rules.initial.putAll(save.initial);job.use(save.plan);job.index=save.index;job.transfer=save.transfer;job.more=save.more;job.stage=save.stage;job.requests=save.requests;
             if(save.completed!=null)job.completed.addAll(save.completed);
             if(save.authority!=null&&!save.authority.isBlank()){
                 if(Pilot.brain==null||!Pilot.brain.ready()||!save.authority.equals(Pilot.brain.endpoint()+"|"+Pilot.brain.model()))
@@ -125,9 +185,17 @@ final class Mission {
         if(commands.size()==1&&commands.getFirst().op().equals("ride"))outgoing="按用户指定的交通工具前往用户指定坐标，请用 user_ride";
         ctx.put("task",outgoing);ctx.put("reserved",rules.keep);ctx.put("noDig",rules.noDig);ctx.put("forbidden",rules.bans);ctx.put("state",state);
         ctx.put("vitals",Vitals.snapshot(m));
-        var shortages=new TreeMap<String,Object>();
-        for(var d:Directive.local(goal))if(d.op().equals("craft"))shortages.put(d.item(),Workshop.shortage(m,d.item(),d.n()));
-        if(!shortages.isEmpty())ctx.put("missing",shortages);
+        var shortages=commands.stream().anyMatch(d->d.op().equals("craft"))?Workshop.order(m,commands):Map.of();
+        if(!shortages.isEmpty()){
+            ctx.put("missing",shortages);
+            var stock=Atlas.load(m);var suggestions=new TreeMap<String,Integer>();
+            stock.stock.forEach((name,items)->{
+                var source=stock.places.get("出货箱");var pos=stock.places.get(name);
+                if(source==null||pos==null||!source.pos().equals(pos.pos())||!m.level.isLoaded(pos.pos())||!Pilot.block(m,pos.pos()).equals(pos.block()))return;
+                for(var id:shortages.keySet())if(items.containsKey(id))suggestions.merge(id.toString(),items.get(id),Integer::sum);
+            });
+            if(!suggestions.isEmpty())ctx.put("registeredSourceSnapshotNeedsRecheck",suggestions);
+        }
         if(!issue.isEmpty()){ctx.put("completed",completed);ctx.put("error",redact(issue));ctx.put("instruction","仅重新规划剩余动作，避免重复已完成步骤。");}
         else if(Control.cfg.shareMemory){
             var related=Journal.related(goal);
@@ -138,13 +206,13 @@ final class Mission {
     }
     private void planNext(Minecraft m,String issue){
         var ctx=context(m,issue);
-        permit();guard=new Control.Guard(m);request=planner.ask(Directive.prompt(goal,Navigator.enhanced()),JSON.toJson(ctx),600);
+        guard=new Control.Guard(m);send(planner,Directive.prompt(goal,Navigator.enhanced()),JSON.toJson(ctx),600);
         event("request",issue);detail=issue.isEmpty()?"模型正在规划":"受阻，等待同一模型调整剩余步骤";
     }
     private void design(){
         if(Pilot.brain==null)throw new IllegalStateException("请先检查模型配置");
         designing=true;detail="AI 正在设计，完成后预览";
-        permit();request=Pilot.brain.ask(Design.prompt(),goal,1800);
+        send(planner==null?Pilot.brain:planner,Design.prompt(),redact(goal),1800);
     }
     void use(List<Directive> directives){
         if(directives==null||directives.isEmpty()||directives.size()>16)throw new IllegalStateException("没有可执行步骤");
@@ -159,6 +227,11 @@ final class Mission {
         var exact=Directive.local(goal);
         if(exact.size()==1&&Set.of("station","target","gear","trade","haul","sortbox","care","ride","fleet","survey","home","offers","village","earn").contains(exact.getFirst().op())&&!exact.equals(directives))
             throw new IllegalStateException("模型计划与点名操作不一致");
+        if((goal.startsWith("订单")||goal.startsWith("批量制作"))&&directives.stream().anyMatch(d->!d.op().equals("craft")||Directive.local(goal).stream().noneMatch(w->w.equals(d))))throw new IllegalStateException("订单内容已改变，请重新确认");
+        if(directives.stream().filter(d->d.op().equals("craft")).count()>1){
+            if(orderStart==null)orderStart=inventory(Minecraft.getInstance());
+            event("order",Workshop.order(Minecraft.getInstance(),directives));
+        }
         plan=List.copyOf(directives);showPreview=Control.takePreview()||Control.cfg.preview||directives.stream().anyMatch(d->
             d.op().equals("act")&&d.item().equals("sleep")||
             d.op().equals("craft")&&d.item().matches(".*(diamond|netherite|golden|ancient_debris).*")&&!goal.matches(".*(钻石|下界合金|金|diamond|netherite|golden).*"));event("plan",plan);
@@ -168,14 +241,14 @@ final class Mission {
         site.begin(m);this.site=site;
     }
     void undo(Minecraft m,Site s){s.undo(m);site=s;}
-    boolean riding(){return active instanceof Ride;}
-    boolean mining(){return active!=null&&active.mining();}
-    boolean ownsScreen(Minecraft m){return active!=null && active.ownsScreen(m);}
+    boolean riding(){return active instanceof Ride||active instanceof VillagerTransport;}
+    boolean mining(){return active!=null&&active.mining()||standalone!=null&&standalone.mining()||site!=null&&site.mining();}
+    boolean ownsScreen(Minecraft m){return active!=null&&active.ownsScreen(m)||standalone!=null&&standalone.ownsScreen(m)||site!=null&&site.ownsScreen(m);}
     void close(Minecraft m,String reason){
         if(request!=null)request.cancel(true);
         if(index<plan.size()){savedQueue=List.copyOf(remaining());savedWorld=world;}
         else if(complete)savedQueue=List.of();
-        event("stop",reason);
+        event("stop",reason);orderReport(m,reason);
         if(active!=null)active.cancel(m);
         if(standalone!=null)standalone.cancel(m);
         if(site!=null)site.pause(reason);
@@ -185,7 +258,7 @@ final class Mission {
     }
     void checkpoint(String status){
         int[] dest=destination==null?null:new int[]{destination.getX(),destination.getY(),destination.getZ()};
-        Journal.save(path(),new Save(goal,plan,index,dest,status,complete,rules.initial,active instanceof Storage s?s.snapshot():transfer,more,stage,authority,completed,requests));
+        Journal.save(path(),new Save(goal,plan,index,dest,status,complete,rules.initial,active instanceof Storage s?s.snapshot():transfer,more,stage,authority,completed,requests,Minecraft.getInstance().player==null?null:inventory(Minecraft.getInstance()),edited));
     }
     String tick(Minecraft m){
         if(level!=m.level || !Sense.solo(m) || m.player.getHealth()<hp)throw new IllegalStateException("世界切换或受到伤害");
@@ -207,7 +280,14 @@ final class Mission {
             if(!designing&&guard!=null&&guard.stale(m))throw new IllegalStateException("现场变化，已废弃回复");
             if(request.isDone()){
                 String raw;
-                try{raw=request.join();}catch(Exception ex){throw new IllegalStateException(Brain.problem(ex));}
+                try{raw=request.join();}catch(Exception ex){
+                    if(ModelTransport.retry(ex)&&transportTries<Control.cfg.retries&&requests<Control.cfg.limit()&&planner.equals(Pilot.brain)){
+                        permit();transportTries++;event("retry",Map.of("attempt",transportTries,"reason",ModelTransport.reason(ex)));
+                        request=planner.ask(lastPrompt,lastInput,lastLimit,designing?"建筑":"规划",transportTries);
+                        detail="同一模型重试 "+transportTries;return null;
+                    }
+                    throw new IllegalStateException(Brain.problem(ex));
+                }
                 request=null;
                 try{
                     if(designing){
@@ -223,7 +303,7 @@ final class Mission {
                     use(rules.normalize(m,steps));
                 }catch(IllegalArgumentException | JsonParseException | NullPointerException bad){
                     if(repairs++>=1)throw new IllegalStateException("方案未通过校验，请缩小范围或换一种描述");
-                    if(designing){permit();request=planner.ask(Design.prompt(),goal+"\n请修正格式并精简 JSON。",1800);}
+                    if(designing){send(planner,Design.prompt(),redact(goal)+"\n请修正格式并精简 JSON。",1800);}
                     else planNext(m,"上次动作格式无效，请按允许的技能重写。");
                     detail="方案不合规，正在重新规划";
                 }
@@ -275,7 +355,7 @@ final class Mission {
                 }
                 if(index>=plan.size()){
                     if(returning){complete=true;return "已提前返家，原任务未全部完成";}
-                    complete=true;if(replans==0)Journal.learn(goal,plan);
+                    complete=true;if(!edited&&replans==0)Journal.learn(goal,plan);
                     return (usedMemory?"记忆复用成功 · ":"任务完成 · ")+detail;
                 }
                 checkpoint("上一步已验证");
@@ -283,7 +363,7 @@ final class Mission {
             }catch(IllegalStateException failure){
                 String cause=Objects.toString(failure.getMessage(),"动作受阻");
                 event("failure",cause);Recovery.note(m,cause);
-                if(planner==null||replans>=2||!Set.of("craft","smelt","gather","mine","find","pickup","walk").contains(d.op())
+                if(edited||planner==null||replans>=2||!Set.of("craft","smelt","gather","mine","find","pickup","walk").contains(d.op())
                     ||cause.matches(".*(鼠标|已满|背包空间|容器|权限|危险|切换|暂停).*"))throw failure;
                 if(active!=null)active.cancel(m);
                 active=null;destination=null;replans++;

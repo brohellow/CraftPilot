@@ -31,21 +31,59 @@ final class Site {
     private boolean undo;
     private int removed;
     private int scan;
+    final Map<String,Integer> remaining=new TreeMap<>();
+    final Map<String,BlockPos> firstMissing=new TreeMap<>();
+    final Set<BlockPos> planned=new HashSet<>();
+    final Set<BlockPos> temporary=new LinkedHashSet<>();
+    private final BitSet incomplete=new BitSet();
+    private List<BlockPos> forbiddenCenters=List.of(),danger=List.of();
+    boolean useStairs;
+    boolean mining(){return survival!=null&&survival.mining();}
+    boolean ownsScreen(Minecraft m){return false;}
+    boolean surveyed(){return scan==pieces.size();}
+    private void protection(Minecraft m){
+        var a=Atlas.load(m);
+        forbiddenCenters=a.places.entrySet().stream().filter(e->e.getKey().startsWith("禁区")).map(e->e.getValue().pos()).toList();
+        danger=a.places.entrySet().stream().filter(e->e.getKey().startsWith("危险")).map(e->e.getValue().pos()).toList();
+    }
+    private boolean protectedArea(BlockPos p){
+        for(var center:forbiddenCenters)if(p.distSqr(center)<=16)return true;
+        return danger.contains(p);
+    }
+    Map<String,Integer> shortage(Minecraft m){
+        var needs=new TreeMap<String,Integer>();
+        remaining.forEach((id,n)->{int delta=n-Workshop.usable(m,id);if(delta>0)needs.put(id,delta);});
+        return needs;
+    }
+    String materialSummary(Minecraft m){
+        var needs=shortage(m);
+        if(needs.isEmpty())return "全部备齐";
+        var first=needs.keySet().iterator().next();
+        return "缺 "+needs.size()+" 种 · "+first+" ×"+needs.get(first)+" · "+firstMissing.get(first).toShortString();
+    }
+    boolean unfinished(int index){return incomplete.get(index);}
+    void saveShortage(Minecraft m){
+        var lines=new ArrayList<Object>();
+        remaining.forEach((id,n)->lines.add(Map.of("block",id,"needed",n,"available",Workshop.usable(m,id),"first",firstMissing.get(id).toShortString())));
+        Journal.save(dir().resolve("requirements.json"),Map.of("unbuilt",incomplete.cardinality(),"bill",lines,"firstConflict",conflict==null?"":conflict.toShortString()));
+    }
     private int obstacles,unloaded,unsupported;
     private BlockPos conflict;
     void survey(Minecraft m){
         for(int i=0;i<320&&scan<pieces.size();i++){
             var piece=pieces.get(scan++);var q=piece.pos();
-            if(!m.level.isLoaded(q)){unloaded++;continue;}
+            if(!m.level.isInWorldBounds(q)||!m.level.getWorldBorder().isWithinBounds(q)||!m.level.isLoaded(q)){unloaded++;continue;}
             var state=m.level.getBlockState(q);
             if(state.is(piece.block()))continue;
+            var id=BuiltInRegistries.BLOCK.getKey(piece.block()).getPath();
+            incomplete.set(scan-1);remaining.merge(id,1,Integer::sum);firstMissing.putIfAbsent(id,q);
             if(!state.isAir()||state.hasBlockEntity()||Atlas.forbidden(q)){obstacles++;if(conflict==null)conflict=q;}
             if(q.getY()==origin.getY()&&!m.level.getBlockState(q.below()).isFaceSturdy(m.level,q.below(),Direction.UP))unsupported++;
         }
     }
     String surveyLine(){return scan<pieces.size()?"勘察 "+scan+"/"+pieces.size():"冲突 "+obstacles+" · 地面缺支撑 "+unsupported+" · 未加载 "+unloaded+(conflict!=null?" · "+conflict.toShortString():"");}
     boolean clear(){return scan==pieces.size()&&obstacles+unloaded+unsupported==0;}
-    void resetSurvey(){scan=obstacles=unloaded=unsupported=0;conflict=null;}
+    void resetSurvey(){scan=obstacles=unloaded=unsupported=0;conflict=null;incomplete.clear();remaining.clear();firstMissing.clear();}
     boolean hasPlaced(){return !placed.isEmpty();}
     void change(Minecraft m,boolean rotate){
         if(checked>0||complete||hasPlaced())throw new IllegalStateException("已有施工记录，请另建项目");
@@ -61,7 +99,7 @@ final class Site {
     }
     void undo(Minecraft m){
         if(!m.player.isCreative()||placed.isEmpty()||!Sense.solo(m)||!world.equals(Journal.world(m)))throw new IllegalStateException("仅可撤销本项目在创造模式放置的方块");
-        undo=true;complete=false;generation++;cancelled=false;cursor=removed=0;phase=3;batch=null;survival=null;
+        protection(m);undo=true;complete=false;generation++;cancelled=false;cursor=removed=0;phase=3;batch=null;survival=null;
     }
     private CompletableFuture<Integer> batch;
     private int cursor,phase;
@@ -81,7 +119,7 @@ final class Site {
             if(!Design.allowed(c.block()))throw new IllegalArgumentException("无效建材");
             var block=BuiltInRegistries.BLOCK.getOptional(Identifier.parse("minecraft:"+c.block())).orElseThrow();
             pieces.add(new Piece(at(info.mirror?-c.x():c.x(),c.y(),c.z()-minZ),block,c.stage()));
-            amounts.merge(c.block(),1,Integer::sum);
+            planned.add(pieces.getLast().pos());amounts.merge(c.block(),1,Integer::sum);
         }
     }
     BlockPos at(int x,int y,int z){return origin.relative(face.getClockWise(),x).above(y).relative(face,z);}
@@ -122,7 +160,8 @@ final class Site {
         String id=UUID.fromString(dir.getFileName().toString()).toString();
         Blueprint stored=Journal.JSON.fromJson(Files.readString(dir.resolve("blueprint.json")),Blueprint.class);
         if(!world.equals(stored.world)||!id.equals(stored.id))throw new IllegalArgumentException();
-        Site s=new Site(stored,Design.parse(stored.raw));
+        if(stored.raw==null||stored.raw.length()>2_000_000)throw new IllegalArgumentException("蓝图过大");
+        Site s=new Site(stored,stored.raw.startsWith("{\"cells\":")?BlueprintImport.readCells(com.google.gson.JsonParser.parseString(stored.raw).getAsJsonObject()):Design.parse(stored.raw));
         if(Files.isRegularFile(dir.resolve("progress.json"))){
             var c=Journal.JSON.fromJson(Files.readString(dir.resolve("progress.json")),Checkpoint.class);
             s.checked=c.checked;s.complete=c.complete;
@@ -157,9 +196,10 @@ final class Site {
     }
     void begin(Minecraft m){
         if(!Sense.solo(m))throw new IllegalStateException("施工仅支持单人世界");
-        undo=false;survival=m.player.isCreative()?null:new SurvivalBuild(this);
+        protection(m);undo=false;
         if(!Journal.world(m).equals(world) || m.player.blockPosition().distSqr(origin)>80*80)throw new IllegalStateException("请回到原施工地点附近");
-        if(complete)throw new IllegalStateException("该项目已经完工");
+        if(complete&&(!surveyed()||remaining.isEmpty()))throw new IllegalStateException("该项目已经完工");
+        complete=false;survival=m.player.isCreative()?null:new SurvivalBuild(this);
         cancelled=false;generation++;batch=null;cursor=phase=0;
         checkpoint("检查场地");
     }
@@ -179,6 +219,7 @@ final class Site {
         var player=server.getPlayerList().getPlayer(user);
         if(cancelled||stamp!=generation||server.isPublished()||player==null||!player.isCreative()||player.level()!=level)
             throw new IllegalStateException("环境变化，施工已暂停");
+        var ledger=ConstructionLedger.of(level);
         for(int i=start;i<end;i++){
             if(cancelled||stamp!=generation)return i;
             int idx=mode==3?pieces.size()-1-i:i;
@@ -187,27 +228,36 @@ final class Site {
             if(!level.isInWorldBounds(q)||!level.getWorldBorder().isWithinBounds(q)||!level.isLoaded(q))fail("超出已加载范围",q);
             var state=level.getBlockState(q);
             if(mode==3){
-                if(!placed.contains(idx)||state.hasBlockEntity()||!state.equals(piece.block.defaultBlockState()))continue;
+                if(!placed.contains(idx)||protectedArea(q)||state.hasBlockEntity()||!state.equals(piece.block.defaultBlockState())||!ledger.owns(data.id,q,state))continue;
                 if(q.equals(player.blockPosition().below())||!level.getEntities((net.minecraft.world.entity.Entity)null,new AABB(q.above()),e->e.isAlive()).isEmpty())continue;
                 boolean protectedAbove=false;
                 for(Direction side:Direction.values()){
                     var near=level.getBlockState(q.relative(side));
-                    if(near.hasBlockEntity()||!near.getFluidState().isEmpty()||near.getBlock() instanceof net.minecraft.world.level.block.FallingBlock){protectedAbove=true;break;}
+                    if(near.hasBlockEntity()||!near.getFluidState().isEmpty()||near.getBlock() instanceof net.minecraft.world.level.block.FallingBlock
+                        ||!near.isAir()&&!planned.contains(q.relative(side))&&!near.isCollisionShapeFullBlock(level,q.relative(side))){protectedAbove=true;break;}
                 }
                 if(!protectedAbove&&level.setBlockAndUpdate(q,net.minecraft.world.level.block.Blocks.AIR.defaultBlockState())){placed.remove(idx);removed++;}
                 continue;
             }
             if(state.is(piece.block))continue;
             if(mode==2)fail("复核发现缺块",q);
+            if(protectedArea(q))fail("已受保护，施工暂停",q);
             if(!state.isAir())fail("已有方块，已暂停",q);
             if(q.getY()==origin.getY()&&!level.getBlockState(q.below()).isFaceSturdy(level,q.below(),Direction.UP))fail("地面不平",q);
             if(mode==0)continue;
             if(!level.getEntities((net.minecraft.world.entity.Entity)null,new AABB(q),e->e.isAlive()&&e.isPickable()).isEmpty())fail("有实体占位",q);
-            if(!level.setBlockAndUpdate(q,piece.block.defaultBlockState()))fail("无法放置",q);placed.add(idx);
+            if(!level.setBlockAndUpdate(q,piece.block.defaultBlockState())||!level.getBlockState(q).equals(piece.block.defaultBlockState()))fail("无法放置",q);
+            ledger.own(data.id,q,piece.block.defaultBlockState());placed.add(idx);
         }
         return end;
     }
-    void placed(int index){checked=index+1;if(checked%16==0)checkpoint("生存施工");}
+    void placed(int index){
+        if(incomplete.get(index)){
+            incomplete.clear(index);var id=BuiltInRegistries.BLOCK.getKey(pieces.get(index).block()).getPath();
+            remaining.computeIfPresent(id,(key,n)->n<=1?null:n-1);
+        }
+        checked=index+1;if(checked%32==0)checkpoint("生存施工");
+    }
     String outcome(){return undo?"已撤回 "+removed+" 块，保留未核实位置":"复核完成 · "+design.title()+" · "+design.cells().size()+" 块";}
     boolean tick(Minecraft m){
         if(survival!=null){
@@ -226,7 +276,7 @@ final class Site {
                 checked=cursor;
                 if((cursor%256)==0 || cursor==pieces.size())checkpoint(progress());
             }
-            if(undo&&cursor==pieces.size()){checked=0;checkpoint("已执行局部撤销");return true;}
+            if(undo&&cursor==pieces.size()){checked=0;resetSurvey();checkpoint("已执行局部撤销");return true;}
             if(cursor==pieces.size()){
                 cursor=0;phase++;
                 if(phase==3){complete=true;checked=pieces.size();checkpoint("已逐块验证");return true;}

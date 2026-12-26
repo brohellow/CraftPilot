@@ -7,7 +7,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
 /** Client-side search only. Picking an ID never initiates a chat request. */
-final class ModelPicker extends Screen {
+final class ModelPicker extends PilotScreen {
     private final ModelScreen parent;
     private final List<String> all;
     private final String current;
@@ -49,9 +49,11 @@ final class ModelPicker extends Screen {
             var row=rows[i];row.visible=row.active=at<matches.size();
             if(!row.visible)continue;
             String id=matches.get(at),name=(id.equals(current)?"[当前]  ":"")+id;
+            String status=parent.capability(id);
+            if(!status.isBlank())name=(status.startsWith("JSON")?"[已验] ":"[复核] ")+name;
             row.setMessage(Component.literal(font.width(name)>274?font.plainSubstrByWidth(name,262)+"…":name));
             String hint=id.toLowerCase(Locale.ROOT).matches(".*(embedding|rerank|tts|whisper|image).*")?"名称提示可能不支持聊天":"聊天能力待单独验证";
-            row.setTooltip(Tooltip.create(Component.literal(id+" · "+hint)));
+            row.setTooltip(Tooltip.create(Component.literal(id+" · "+(status.isBlank()?hint:status))));
         }
         back.active=page>0;next.active=(page+1)*rows.length<matches.size();
     }

@@ -104,7 +104,9 @@ final class SurvivalRun {
     }
     private void start(Minecraft m,String phase,RunStep next){
         step=next;label=phase;actionHealth=m.player.getHealth();
-        if(!(next instanceof RunAdvisor))j.recorder.write(m,j,"action",phase);
+        if(!(next instanceof RunAdvisor)){
+            j.recorder.stage(m,j,RunGuide.stage(m,j).name());j.recorder.write(m,j,"action",phase);
+        }
         if(phase.equals("定位末地要塞"))j.stronghold=true;
         if(!j.phase.equals(phase)){j.phase=phase;j.event(m,phase);}
         Pilot.notice(m,phase+" · J 急停");
@@ -145,6 +147,7 @@ final class SurvivalRun {
         if(respawning){respawning=false;delay=30;leg=0;fortress=false;j.event(m,"已重生，重新检查背包");}
         if(p.isPassenger())return "角色正在乘坐载具，已暂停";
         waiting=0;j.ticks++;
+        if(j.ticks%10==0&&m.level.dimension()==Level.NETHER&&!action.equals("home")&&!label.equals("返回主世界"))j.rememberNether(m);
         if(j.ticks%200==0){j.save();j.recorder.write(m,j,"snapshot",action);}
         if(Journal.unhealthy())return "写入记录失败，挑战暂停";
         verify(m);
@@ -156,7 +159,9 @@ final class SurvivalRun {
             j.arrived(m);j.dimension=dim;delay=30;
             Atlas.load(m);
             if(!j.crossings.isEmpty())Atlas.mark(m,"入口"+j.crossings.size(),p.blockPosition(),false);
-            if(m.level.dimension()==Level.NETHER)j.netherEntry=new Journey.Point(p.blockPosition());
+            if(m.level.dimension()==Level.NETHER){
+                j.netherEntry=new Journey.Point(p.blockPosition());j.netherGate=null;j.netherTrail.clear();
+            }
             if(m.level.dimension()==Level.END){j.exitStarted=false;j.credits=false;}
             if(victory(j.dragon,leftEnd&&j.exitStarted&&(j.credits||nearExit),!p.isAlive(),m.level.dimension()==Level.OVERWORLD)){
                 j.finished=true;j.phase="已通关";
@@ -176,7 +181,10 @@ final class SurvivalRun {
             if(advisor==null&&!crossing&&p.isInWater()&&m.level.dimension()==Level.OVERWORLD&&!(step instanceof PoolCaster)){
                 interrupt(m);start(m,"寻找安全上岸点",new WaterCrossing(p.blockPosition()));return null;
             }
-            if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Combat||step instanceof EndFight)
+            if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Emergency||step instanceof WaterCrossing)&&Vitals.emergency(m)&&!crossing&&!ownsScreen(m)){
+                planned.clear();release(m);j.recorder.write(m,j,"interrupted","环境风险变化，重选应急操作");return null;
+            }
+            if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Combat||step instanceof EndFight||step instanceof Emergency)
                     &&!crossing&&(p.getHealth()<actionHealth||j.ticks%10==0&&Combat.threat(m))){
                 planned.clear();release(m);j.recorder.write(m,j,"interrupted",action+" 受到攻击，等待模型重选");return null;
             }
@@ -270,6 +278,15 @@ final class SurvivalRun {
     // Rebuilt after every answer so an outdated choice cannot start a different operation.
     private Map<String,Option> options(Minecraft m){
         var out=availableOptions(m);
+        if(Vitals.emergency(m)&&!test.startsWith("T03 ")&&!test.equals(Reports.FOREST)){
+            out.keySet().retainAll(Set.of("pause","pass","fail","inconclusive","shore","defend","base","return","home"));
+            if(Emergency.canPour(m))out.put("douse",new Option("在安全地面用水桶灭火并尝试回收",()->start(m,"应急灭火",new Emergency("douse"))));
+            if(m.player.getTicksFrozen()>30)out.put("thaw",new Option("离开细雪",()->start(m,"离开细雪",new Emergency("thaw"))));
+            if(m.player.isUnderWater())out.put("shore",new Option("上浮换气并上岸",()->start(m,"换气",new WaterCrossing(m.player.blockPosition()))));
+            var exits=Recovery.exits(m);
+            if(!exits.isEmpty()&&!m.player.isOnFire()&&!m.player.isUnderWater())out.put("retreat",new Option("退至复核路标",()->start(m,"撤退",new Atlas.Travel(exits.getFirst(),0))));
+            return out;
+        }
         int required=Combat.returnMeals(m),food=Combat.availableFood(m);
         boolean low=m.player.getHealth()<10||m.player.getFoodData().getFoodLevel()<=6;
         if(low||required>0&&food<=required){

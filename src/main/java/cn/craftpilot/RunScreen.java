@@ -6,7 +6,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 import java.net.URI;
 
-final class RunScreen extends Screen {
+final class RunScreen extends PilotScreen {
     private Journey state;
     private String error;
     private EditBox test;

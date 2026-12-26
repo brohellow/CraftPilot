@@ -11,26 +11,42 @@ import net.minecraft.world.phys.*;
 import com.mojang.blaze3d.platform.InputConstants;
 
 final class Control {
-    static final String VERSION="0.7.0";
+    static final String VERSION="0.7.1";
     static class Settings {
-        boolean shareMemory=false,allowBed=true;
+        boolean shareMemory=false,allowBed=true,mapIdle=false;
         boolean pause=true,preview=false,manual=true,side=true,labels=true,route=true,speech=false;
         String oldAlias="",oldText="";
-        int calls=128,mineMode=0;
+        int calls=128,mineMode=0,retries=2,mineLength=8,mineRadius=96,deadline=90;
         double price,money;
         int limit(){return price>0?Math.min(calls,(int)Math.floor(money/price+1e-9)):calls;}
         Map<String,String> aliases=new TreeMap<>();
         Map<String,Integer> keep=new TreeMap<>();
         List<Brain> profiles=new ArrayList<>();
+        Map<String,String> capabilities=new LinkedHashMap<>();
+        Set<String> protectedItems=new LinkedHashSet<>();
+        Set<Integer> protectedSlots=new TreeSet<>();
     }
     static final Path file=Journal.HOME.resolve("controls.json");
     static final Settings cfg=load();
     static Settings load(){
-        try{if(Files.isRegularFile(file))return Objects.requireNonNull(Journal.JSON.fromJson(Files.readString(file),Settings.class));}
+        try{if(Files.isRegularFile(file)){
+            var s=Objects.requireNonNull(Journal.JSON.fromJson(Files.readString(file),Settings.class));
+            s.retries=Math.clamp(s.retries,0,2);s.calls=Math.clamp(s.calls,0,128);
+            s.mineMode=Math.clamp(s.mineMode,0,3);s.mineLength=Math.clamp(s.mineLength,4,24);s.mineRadius=Math.clamp(s.mineRadius,16,192);
+            s.deadline=Math.clamp(s.deadline,20,180);return s;
+        }}
         catch(Exception e){Pilot.LOG.warning("控制选项无法读取");}
         return new Settings();
     }
     static void save(){Journal.save(file,cfg);}
+    static String capabilityId(String url,String model){
+        return UUID.nameUUIDFromBytes((Brain.chatUrl(url)+"|"+model).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
+    static void recordProbe(Brain b,String state){
+        var map=cfg.capabilities;
+        map.put(capabilityId(b.endpoint(),b.model()),state+" · "+(b.loopback()?"本机":b.compatible()?"兼容":"流式")+" · "+java.time.LocalDate.now());
+        while(map.size()>128)map.remove(map.keySet().iterator().next());save();
+    }
     static void remember(Brain b){
         cfg.profiles.removeIf(a->a.endpoint().equals(b.endpoint())&&a.model().equals(b.model()));
         cfg.profiles.addFirst(b);while(cfg.profiles.size()>12)cfg.profiles.removeLast();save();
@@ -91,6 +107,7 @@ final class Control {
             return true;
         }
         if(screen instanceof Waiting w){
+            if(cfg.manual&&manual(m)){Pilot.stop(m,"手动操作已接管");return true;}
             if(InputConstants.isKeyDown(m.getWindow(),74)||!m.isWindowActive()||!Sense.solo(m)){
                 Pilot.stop(m,"已取消等待");return true;
             }

@@ -38,7 +38,10 @@ public final class Pilot {
             var future=pending();
             if(Control.intercept(m,future))return;
             if(crew!=null){String end=crew.advance(m);if(end!=null)stop(m,end);return;}
-            if(active()){Atlas.observe(m);Atlas.dangers(m);}
+            if(m.player!=null&&m.level!=null&&Sense.solo(m)&&m.gui.screen()==null&&!m.isPaused()){
+                if(active()||Control.cfg.mapIdle)Atlas.observe(m);
+                if(active())Atlas.dangers(m);
+            }
             if(run!=null){
                 last=m.player;
                 boolean open=InputConstants.isKeyDown(m.getWindow(),75),brake=InputConstants.isKeyDown(m.getWindow(),74);
@@ -192,7 +195,7 @@ public final class Pilot {
         Action action;
         CompletableFuture<Action> pending;Control.Guard guard;
         KeyMapping key;
-        int duration,cooldown,steps,age,attempts,placed,waited;
+        int duration,cooldown,steps,age,attempts,placed,waited,transportTries;
         Block material;
         BlockPos verify;
         boolean hut,allowMining;
@@ -349,16 +352,19 @@ public final class Pilot {
                 if(memory!=null && Sense.solo(m))o.add("pastExamples",memory.recall(context(m)));
                 Vec3 d=p.position().subtract(origin);
                 o.add("displacement",JSON.toJsonTree(new double[]{d.x,d.y,d.z}));
-                guard=new Control.Guard(m);pending=model.next(goal,o,history);
+                guard=new Control.Guard(m);pending=model.next(goal,o,history,transportTries);
             }
             if(guard.stale(m)){stop(m,"现场变化，已废弃回复");return;}
             if(!pending.isDone()){if(age%20==1)notice(m,"AI 思考中  "+steps+" / "+model.maxSteps()+"    J 停止");return;}
             try{
-                Action a=pending.join();pending=null;
+                Action a=pending.join();pending=null;transportTries=0;
                 repeated=a.op().equals(previousOp)?repeated+1:1;previousOp=a.op();
                 if(repeated>3){stop(m,"模型重复动作，已停止");return;}
                 notice(m,"AI  ·  "+a.op());begin(m,a);
             }catch(CompletionException ex){
+                if(ModelTransport.retry(ex)&&transportTries<Control.cfg.retries&&steps<Math.min(model.maxSteps(),Control.cfg.limit())&&model.equals(Pilot.brain)){
+                    transportTries++;pending=null;notice(m,"原模型重试 "+transportTries);return;
+                }
                 stop(m,Brain.problem(ex));
             }
         }

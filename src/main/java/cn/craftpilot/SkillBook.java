@@ -6,8 +6,13 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
 /** Examples only fill the command field; the user decides whether to execute. */
-final class SkillBook extends Screen {
-    private static final String[][] EXAMPLES={
+final class SkillBook extends PilotScreen {
+    static final String[][] EXAMPLES={
+        {"快速开始","只捡三块原木，不砍树","从零做石镐并装备到第2格","火把少于八支就补到十六支","订单：一把木镐、八支火把","回家","查看远征补给"},
+        {"通行与水路","上藤蔓","下藤蔓","上水电梯","下水电梯","寻找水下宝箱","穿过木门"},
+        {"工程与农田","架桥","拆除自建桥","灌溉水渠","农场轮值2轮","检查红石","巡检设备"},
+        {"药水与准备","酿造3瓶抗火药水","战前喝夜视药水","检查战前药水","查看村民报价","检查附魔书","采矿配装"},
+        {"改口与返程","先回家","只做一半","换成橡木","追加合成八支火把","查看库存","标记矿口"},
         {"采集与制作","把附近掉在地上的原木捡到背包里，凑够3块","从零做木镐并装备到第2格","采集6块原木，做一把木斧并装备到第3格","挖8块石料并制作熔炉","用木板烧4块原木，再用木炭做12支火把","在脚边放一支火把"},
         {"生存与探索","找到附近的工作台并走过去","寻找附近的床并睡觉过夜","挖8块粗铁并用熔炉烧成铁锭","用现有材料制作铁剑和盾牌","吃东西补充饱食度","用空桶去装水"},
         {"农场与物资","收割附近农田，收集4个小麦并尝试补种","用小麦喂两头牛","跟随附近的羊20秒","站在岸边钓2条鱼","把8块圆石存入准星指向的箱子","从准星指向的箱子取出4个铁锭"},
@@ -26,28 +31,44 @@ final class SkillBook extends Screen {
     private int page;
     private final Button[] examples=new Button[6];
     SkillBook(){super(Component.literal("技能示例"));}
+    private String query="";
+    private final java.util.List<String> results=new java.util.ArrayList<>();
+    private int pages(){return query.isEmpty()?EXAMPLES.length:Math.max(1,(results.size()+5)/6);}
     @Override protected void init(){
-        int x=width/2-144,y=height/2-103;
+        int x=width/2-144,y=height/2-105;
+        var search=addRenderableWidget(new net.minecraft.client.gui.components.EditBox(font,x,y+14,288,18,Component.literal("查找指令")));
+        search.setHint(Component.literal("搜索分类或指令，例如 火把、村民"));
+        search.setValue(query);
+        search.setResponder(value->{
+            query=value.strip().toLowerCase(java.util.Locale.ROOT);
+            results.clear();
+            if(!query.isEmpty())for(String[] group:EXAMPLES)for(int j=1;j<group.length;j++)
+                if((group[0]+" "+group[j]).toLowerCase(java.util.Locale.ROOT).contains(query)&&!results.contains(group[j]))results.add(group[j]);
+            show(0);
+        });
         for(int i=0;i<examples.length;i++){
-            int row=i+1;
-            examples[i]=addRenderableWidget(Button.builder(Component.empty(),b->minecraft.gui.setScreen(Panel.example(EXAMPLES[page][row])))
-                .bounds(x,y+32+i*22,288,20).build());
+            examples[i]=addRenderableWidget(Button.builder(Component.empty(),b->minecraft.gui.setScreen(Panel.example(b.getMessage().getString())))
+                .bounds(x,y+36+i*22,288,20).build());
         }
-        addRenderableWidget(Button.builder(Component.literal("上一类"),b->show(page+EXAMPLES.length-1)).bounds(x,y+184,80,20).build());
-        addRenderableWidget(Button.builder(Component.literal("返回面板"),b->onClose()).bounds(x+84,y+184,120,20).build());
-        addRenderableWidget(Button.builder(Component.literal("下一类"),b->show(page+1)).bounds(x+208,y+184,80,20).build());
+        addRenderableWidget(Button.builder(Component.literal("上一页"),b->show(page+pages()-1)).bounds(x,y+186,80,20).build());
+        addRenderableWidget(Button.builder(Component.literal("返回面板"),b->onClose()).bounds(x+84,y+186,120,20).build());
+        addRenderableWidget(Button.builder(Component.literal("下一页"),b->show(page+1)).bounds(x+208,y+186,80,20).build());
         show(page);
     }
     private void show(int index){
-        page=index%EXAMPLES.length;
-        for(int i=0;i<examples.length;i++)examples[i].setMessage(Component.literal(EXAMPLES[page][i+1]));
+        page=index%pages();
+        for(int i=0;i<examples.length;i++){
+            int k=page*6+i;
+            examples[i].visible=query.isEmpty()||k<results.size();
+            examples[i].setMessage(Component.literal(query.isEmpty()?EXAMPLES[page][i+1]:k<results.size()?results.get(k):""));
+        }
     }
     @Override public void onClose(){minecraft.gui.setScreen(new Panel());}
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float t){
         super.extractRenderState(g,mx,my,t);
-        int y=height/2-103;
-        g.centeredText(font,EXAMPLES[page][0]+"  ·  "+(page+1)+" / "+EXAMPLES.length,width/2,y,0xff82efca);
-        g.centeredText(font,"点击填入指令，可编辑后点「AI 执行」",width/2,y+15,0xffbacacc);
-        g.centeredText(font,page==2?"农田只收指定的成熟作物。存取前先对准箱子。":"需有相应材料、工具及可达目标。J 随时急停。",width/2,y+168,0xffffcb82);
+        int y=height/2-105;
+        String title=query.isEmpty()?EXAMPLES[page][0]:"找到 "+results.size()+" 条指令";
+        g.centeredText(font,title+"  ·  "+(page+1)+" / "+pages(),width/2,y,0xff82efca);
+        g.centeredText(font,!query.isEmpty()&&results.isEmpty()?"换个关键词，或清空搜索查看所有分类":"点击填入指令，确认后再执行",width/2,y+171,0xffffcb82);
     }
 }

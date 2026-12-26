@@ -6,7 +6,7 @@ import net.minecraft.network.chat.Component;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
-final class Dashboard extends Screen {
+final class Dashboard extends PilotScreen {
     final int mode;
     private int page,x,y;
     private String note="";
@@ -40,7 +40,7 @@ final class Dashboard extends Screen {
     private List<String> lines=List.of();
     private List<Directive> queue;
     private CompletableFuture<List<String>> report;
-    private static final String[] TITLES={"控制中心","地点与轨迹","操控与安全","模型档案","验收场景","请求耗时","同场景对比","保留物资","执行前预览","技能记忆","发送内容","更多工具","个人口令","任务队列","仓库索引","记录管理","操作反馈","蓝图导入","本机可选功能","记录归档","费用与用量","组件检查","受阻与撤退"};
+    private static final String[] TITLES={"控制中心","地点与轨迹","操控与安全","模型档案","验收场景","请求耗时","同场景对比","保留物资","执行前预览","技能记忆","发送内容","更多工具","个人口令","任务队列","仓库索引","记录管理","操作反馈","蓝图导入","本机可选功能","记录归档","费用与用量","组件检查","受阻与撤退","技能历史","锁定物品","候选技能","订单备料","模型诊断","矿井设置"};
     Dashboard(int mode){super(Component.literal(TITLES[mode]));this.mode=mode;}
     void open(int n){minecraft.gui.setScreen(new Dashboard(n));}
     void row(int i,String label,Runnable act){btn(0,25+i*23,288,label,act);}
@@ -68,12 +68,14 @@ final class Dashboard extends Screen {
         switch(mode){
         case 0->{
             int[] entries={1,2,3,4,5,6,7,9,10,11};
-            for(int i=0;i<entries.length;i++){int n=entries[i];btn(i%2*146,25+i/2*26,142,TITLES[n],()->open(n));}
-            row(5,"受阻与撤退 · 查看原因和备用落脚点",()->open(22));
+            for(int i=0;i<entries.length;i++){int n=entries[i];btn(i%2*146,25+i/2*23,142,TITLES[n],()->open(n));}
+            btn(0,140,142,"受阻与撤退",()->open(22));
+            btn(146,140,142,"订单备料",()->open(26));
             note="本机记录 · "+(Navigator.enhanced()?"已加载 Cheesecake":"无 Cheesecake，跟随功能不可用");
         }
         case 1->{
             var atlas=Atlas.load(minecraft);
+            btn(94,184,96,"个人地图",()->minecraft.gui.setScreen(new Cartography()));
             var f=input("家、仓库、矿口或禁区名称");
             btn(188,23,100,"标记脚下",()->{Atlas.mark(minecraft,f.getValue().strip(),minecraft.player.blockPosition(),false);refresh();});
             var keys=new ArrayList<>(atlas.places.keySet());pages(keys.size(),4);
@@ -99,6 +101,7 @@ final class Dashboard extends Screen {
             toggle(3,"下矿时优先将火把放在右侧",cfg.side,()->cfg.side=!cfg.side);
             row(4,"本轮通关请求上限  "+cfg.calls,()->{cfg.calls=switch(cfg.calls){case 16->32;case 32->64;case 64->128;default->16;};Control.save();refresh();});
             row(5,"采矿方式 · "+List.of("自动","仅采矿物","阶梯","水平分支").get(cfg.mineMode),()->{cfg.mineMode=(cfg.mineMode+1)%4;Control.save();refresh();});
+            btn(96,184,192,"矿井范围 "+cfg.mineRadius+" · 步长 "+cfg.mineLength,()->open(28));
             note="验收最多 32 次 · 未配置单价时仅统计用量";
         }
         case 3->{
@@ -133,7 +136,8 @@ final class Dashboard extends Screen {
             });
             var keys=new ArrayList<>(cfg.keep.keySet());pages(keys.size(),5);
             for(int i=0;i<5&&page*5+i<keys.size();i++){var k=keys.get(page*5+i);row(i+1,k+" × "+cfg.keep.get(k)+"  ·  移除",()->{cfg.keep.remove(k);Control.save();refresh();});}
-            note="按配方材料 ID 和存入物品 ID 保留，0 为取消";
+            btn(95,184,94,"物品锁定",()->open(24));
+            note="按材料和存入物品保留，0 为取消";
         }
         case 8->{
             if(queue==null)queue=new ArrayList<>(Pilot.job.remaining());
@@ -151,9 +155,10 @@ final class Dashboard extends Screen {
                 "确认使用主世界的床，可能重设出生点":"用箭头调整顺序 · 执行时重新核对材料和目标";
         }
         case 9->{
-            var all=Journal.library();pages(all.size(),6);
-            for(int i=0;i<6&&page*6+i<all.size();i++){var a=all.get(page*6+i);row(i,a.goal()+"  ×"+a.runs()+" · 停用",()->{Journal.disable(a);refresh();});}
-            btn(95,184,94,"恢复上次",()->{Journal.restore();refresh();});note="仅影响本地复用与方案示例";
+            var all=Journal.library();pages(all.size(),5);
+            row(5,"审核候选技能 · "+Journal.candidates().size(),()->open(25));
+            for(int i=0;i<5&&page*5+i<all.size();i++){var a=all.get(page*5+i);row(i,a.goal()+"  ×"+a.runs()+" · 停用",()->{Journal.disable(a);refresh();});}
+            btn(95,184,94,"历史版本",()->open(23));note="仅影响本地复用与方案示例";
         }
         case 10->{
             var goal=Panel.previous.strip();
@@ -178,8 +183,10 @@ final class Dashboard extends Screen {
             note="历史默认关闭 · 不含封装和后续现场变化";
         }
         case 11->{
-            for(int i=0;i<9;i++){int n=12+i;btn(i%2*146,25+i/2*26,142,TITLES[n],()->open(n));}
-            btn(146,129,142,"设施预览",()->minecraft.gui.setScreen(new Machines()));note="按住左 Alt 查看容器、报价和工位详情";
+            for(int i=0;i<9;i++){int n=12+i;btn(i%2*146,25+i/2*23,142,TITLES[n],()->open(n));}
+            btn(0,140,142,"所选物品",()->minecraft.gui.setScreen(new ItemDetails()));
+            btn(146,140,142,"模型诊断",()->open(27));
+            btn(146,117,142,"设施预览",()->minecraft.gui.setScreen(new Machines()));note="按住左 Alt 查看容器、报价和工位详情";
         }
         case 12->{
             var f=input("简称=完整命令");btn(188,23,100,"保存口令",()->{
@@ -222,7 +229,8 @@ final class Dashboard extends Screen {
             row(2,"为当前模型读取本机密钥",()->background(1));
             row(3,"删除当前模型的本机凭据",()->background(2));
             row(4,"清空当前会话密钥",()->{Brain.useKey("","");note="会话密钥已清空";});
-            note="默认不开麦、不保管。只在点击听写后使用麦克风";
+            row(5,"面板按住 F8 听写 · "+(PushToTalk.enabled?"已开":"已关"),()->{PushToTalk.enabled=!PushToTalk.enabled;minecraft.gui.setScreen(new Dashboard(18));});
+            note="仅本次游戏有效。松开结束，最多 8 秒";
         }
         case 19->{
             if(candidates==null)candidates=Archive.candidates();
@@ -236,6 +244,71 @@ final class Dashboard extends Screen {
                 int n=Archive.move(candidates);candidates=null;confirmed=false;refresh();note="已移动 "+n+" 份日志，保留原内容";
             });
             note="仅列 30 天前未标记的任务记录 · 不删除文件";
+        }
+        case 28->{
+            row(0,"支路长度 "+cfg.mineLength+" 格",()->{cfg.mineLength=switch(cfg.mineLength){case 4->8;case 8->12;case 12->16;default->4;};Control.save();refresh();});
+            row(1,"距矿口最大距离 "+cfg.mineRadius+" 格",()->{cfg.mineRadius=switch(cfg.mineRadius){case 32->64;case 64->96;case 96->128;default->32;};Control.save();refresh();});
+            row(2,"采矿方式 · "+List.of("自动","天然洞穴","阶梯","水平分支").get(cfg.mineMode),()->{cfg.mineMode=(cfg.mineMode+1)%4;Control.save();refresh();});
+            row(3,"返回操控与安全",()->open(2));note="适用于资源采矿，返程不受支路长度限制";
+        }
+        case 27->{
+            if(report==null)report=Reports.recentCalls();
+            if(lines.isEmpty())note="正在读取最近的请求记录";
+            else {pages(lines.size(),9);note="只记录性能、结束原因和长度，不保存回复正文";}
+            btn(95,184,94,"刷新",()->open(27));
+        }
+        case 25->{
+            var all=Journal.candidates();pages(all.size(),5);
+            for(int i=0;i<5&&page*5+i<all.size();i++){
+                var v=all.get(page*5+i);int top=25+i*24;
+                btn(0,top,179,"×"+v.runs()+" "+v.goal()+" · "+v.steps(),()->note="悬停查看动作列表");
+                btn(181,top,51,"保存",()->{Journal.review(v,true);refresh();});
+                btn(235,top,53,"丢弃",()->{Journal.review(v,false);refresh();});
+            }
+            note="同方案完成两次后可保存，不自动执行"; 
+        }
+        case 26->{
+            var plan=Directive.local(Panel.previous.strip());
+            var list=new ArrayList<String>();
+            if(plan.stream().noneMatch(d->d.op().equals("craft")))list.add("先在面板输入订单或合成指令");
+            else{
+                for(var step:plan)if(step.op().equals("craft"))list.add(step.item()+"  现有 "+Workshop.count(minecraft,step.item())+" / 目标 "+step.n());
+                var missing=Workshop.order(minecraft,plan);var a=Atlas.load(minecraft);var box=a.places.get("出货箱");
+                Map<String,Integer> stock=Map.of();
+                if(box!=null&&minecraft.level.isLoaded(box.pos())&&Pilot.block(minecraft,box.pos()).equals(box.block()))
+                    for(var e:a.stock.entrySet())if(a.places.containsKey(e.getKey())&&a.places.get(e.getKey()).pos().equals(box.pos()))stock=e.getValue();
+                if(missing.isEmpty())list.add("按当前配方与库存，材料已备齐");
+                for(var e:missing.entrySet()){
+                    String id=e.getKey();int n=e.getValue();int available=0;
+                    for(var entry:stock.entrySet())if(entry.getKey().equals(id)||ProtectedStacks.group(entry.getKey()).equals(id))available+=entry.getValue();
+                    list.add(id+" 缺 "+n+" · 出货箱快照 "+available+" · 预计另需 "+Math.max(0,n-available));
+                }
+            }
+            lines=list;pages(lines.size(),9);note="先登记出货箱并查看库存，实际转移须重新核对";
+        }
+        case 24->{
+            row(0,"锁定主手同种同属性物品",()->{
+                var stack=minecraft.player.getMainHandItem();
+                if(stack.isEmpty())throw new IllegalStateException("请先手持要保护的物品");
+                cfg.protectedItems.add(ProtectedStacks.key(stack));Control.save();refresh();
+            });
+            var keys=new ArrayList<>(cfg.protectedItems);pages(keys.size(),5);
+            for(int i=0;i<5&&page*5+i<keys.size();i++){
+                String id=keys.get(page*5+i);row(i+1,"解锁 · "+id,()->{cfg.protectedItems.remove(id);Control.save();refresh();});
+            }
+            int slot=minecraft.player.getInventory().getSelectedSlot();
+            btn(95,184,94,(cfg.protectedSlots.contains(slot)?"解锁":"锁定")+"第"+(slot+1)+"格",()->{
+                if(!cfg.protectedSlots.remove(slot))cfg.protectedSlots.add(slot);Control.save();refresh();
+            });
+            note="已锁快捷栏 "+cfg.protectedSlots.stream().map(i->i+1).toList()+" · 属性改变需重设";
+        }
+        case 23->{
+            var history=Journal.versions();pages(history.size(),6);
+            for(int i=0;i<6&&page*6+i<history.size();i++){
+                var v=history.get(page*6+i);
+                row(i,"恢复 · "+v.time()+"  "+v.goal()+" · "+v.steps().size()+" 步",()->{Journal.restore(v);open(9);});
+            }
+            note=history.isEmpty()?"暂无停用或替换过的技能":"恢复仅更新本地库，不立即执行";
         }
         case 22->{
             row(0,"受阻 · "+Recovery.last(minecraft),()->note="悬停可查看完整原因");
@@ -264,6 +337,8 @@ final class Dashboard extends Screen {
             });
             row(2,"清除费用限制",()->{cfg.price=0;cfg.money=0;Control.save();refresh();});
             row(3,"按模型查看耗时和请求量",()->open(5));
+            row(5,"单次模型等待上限 "+cfg.deadline+" 秒",()->{cfg.deadline=switch(cfg.deadline){case 45->90;case 90->120;case 120->180;default->45;};Control.save();refresh();});
+            row(4,"不完整响应 · 最多重试 "+cfg.retries+" 次",()->{cfg.retries=(cfg.retries+1)%3;Control.save();refresh();});
             note=cfg.price==0?"未设单价，只统计请求 · 金额使用相同币种":"估算上限 "+cfg.price+" / 次，预算 "+cfg.money+" · 最多 "+cfg.limit()+" 次";
         }
         case 17->{
@@ -278,6 +353,7 @@ final class Dashboard extends Screen {
             });
             row(2,"导入剪贴板中的 v1 地图路标",()->note="已导入 "+Integration.importMap(minecraft)+" 个路标");
             row(3,"查看游戏及模组版本",()->open(21));
+            row(4,"导入结构 JSON 或 Sponge 蓝图",()->minecraft.gui.setScreen(new BlueprintImport()));
             note="建筑仅接受方舟 parts 格式 · 建造前仍需确认";
         }
         }
@@ -285,7 +361,12 @@ final class Dashboard extends Screen {
     public void tick(){if(report!=null&&report.isDone()&&lines.isEmpty()){lines=report.getNow(List.of("正在读取"));refresh();}}
     public void onClose(){
         if(mode==8){Pilot.stop(minecraft,"已取消计划");minecraft.gui.setScreen(new Panel());}
-        else if(mode==0)minecraft.gui.setScreen(new Panel());else open(0);
+        else if(mode==0)minecraft.gui.setScreen(new Panel());
+        else if(mode==23||mode==25)open(9);
+        else if(mode==24)open(7);
+        else if(mode==21)open(17);
+        else if(mode>=12&&mode<=20||mode==27)open(11);
+        else open(0);
     }
     public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float t){
         super.extractRenderState(g,mx,my,t);

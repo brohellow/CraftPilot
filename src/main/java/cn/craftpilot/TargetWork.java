@@ -10,6 +10,9 @@ import static cn.craftpilot.SurvivalHands.*;
 
 final class TargetWork implements RunStep {
     static final Map<String,String> names=Map.ofEntries(
+        Map.entry("上藤蔓","vine_up"),Map.entry("下藤蔓","vine_down"),Map.entry("上水电梯","bubble_up"),Map.entry("下水电梯","bubble_down"),
+        Map.entry("灌溉水渠","irrigate"),Map.entry("灌溉农田","irrigate"),Map.entry("架桥","bridge"),Map.entry("拆除自建桥","unbridge"),
+        Map.entry("拴回坐骑","tie"),Map.entry("回收自放船","recover_boat"),Map.entry("寻找水下宝箱","dive"),Map.entry("水下寻宝","dive"),
         Map.entry("穿过木门","pass"),Map.entry("穿过栅栏门","pass"),Map.entry("穿过门","pass"),Map.entry("打开木门","open"),Map.entry("关闭木门","close"),Map.entry("打开栅栏门","open"),Map.entry("关闭栅栏门","close"),
         Map.entry("登记矿物箱","orebox"),Map.entry("登记食物箱","foodbox"),Map.entry("登记杂物箱","miscbox"),
         Map.entry("登记出货箱","frombox"),Map.entry("登记收货箱","tobox"),Map.entry("授权熔炉","furnace"),Map.entry("开门","open"),Map.entry("关门","close"),Map.entry("检查红石","circuit"),Map.entry("采蜂蜜","honey"),
@@ -20,22 +23,34 @@ final class TargetWork implements RunStep {
     int wait,age,before;
     boolean issued,opened;
     String message="检查指向目标",original,plant;
-    Navigator nav;
-    TargetWork(String act){action=act;}
-    public String status(){return message;}
+    private final RunStep helper;
+    TargetWork(String act){
+        action=act;
+        helper=switch(act){
+            case "vine_up","vine_down","bubble_up","bubble_down"->new VerticalTransit(act);
+            case "irrigate"->new Irrigation();
+            case "village"->new Survey("village");
+            case "bridge","unbridge"->new Footbridge(act.equals("unbridge"));
+            case "dive"->new DiveSurvey();
+            case "tie","recover_boat"->new Mooring(act.equals("tie"));
+            default->null;
+        };
+    }
+    public boolean mining(){return helper!=null&&helper.mining();}
+    public String status(){return helper!=null?helper.status():message;}
     public void cancel(Minecraft m){
-        if(nav!=null)nav.cancel(m);
+        if(helper!=null)helper.cancel(m);
         if(action.equals("climb")||action.equals("descend")){m.options.keyUp.setDown(false);m.options.keyJump.setDown(false);m.options.keyShift.setDown(false);}
         if(ownsScreen(m))m.player.closeContainer();
     }
-    public boolean ownsScreen(Minecraft m){return opened&&m.player!=null&&m.player.containerMenu instanceof net.minecraft.world.inventory.ChestMenu;}
+    public boolean ownsScreen(Minecraft m){return helper!=null?helper.ownsScreen(m):opened&&m.player!=null&&m.player.containerMenu instanceof net.minecraft.world.inventory.ChestMenu;}
     boolean ladder(Minecraft m){
         var p=m.player;var q=p.blockPosition();var state=m.level.getBlockState(q);boolean up=action.equals("climb");
         if(age==1){
             if(!state.is(Blocks.LADDER))throw new IllegalStateException("请站在梯子内再启动");
             target=q;for(int i=0;i<24;i++){
                 var next=up?target.above():target.below();
-                if(!m.level.isLoaded(next))throw new IllegalStateException("梯子超出已加载范围");
+                if(!m.level.isLoaded(next)||Atlas.forbidden(next))throw new IllegalStateException("梯子超出已加载范围");
                 if(!m.level.getBlockState(next).is(Blocks.LADDER))break;
                 target=next;
             }
@@ -53,20 +68,13 @@ final class TargetWork implements RunStep {
     }
     public boolean tick(Minecraft m){
         var p=m.player;age++;
+        if(helper!=null){
+            if(Combat.threat(m)&&!action.equals("dive"))throw new IllegalStateException("附近有威胁，已中止操作");
+            return helper.tick(m);
+        }
         if(age>2400||Combat.threat(m))throw new IllegalStateException("附近有威胁或目标超时");
         if(action.equals("climb")||action.equals("descend"))return ladder(m);
         if(action.equals("shaft")){Atlas.mark(m,"矿口",p.blockPosition(),false);message="已记录矿口";return true;}
-        if(action.equals("village")){
-            if(nav==null){
-                var people=m.level.getEntitiesOfClass(net.minecraft.world.entity.npc.villager.Villager.class,p.getBoundingBox().inflate(64),v->v.isAlive()&&p.hasLineOfSight(v));
-                var bell=GateRoute.nearest(m,b->b.is(Blocks.BELL),4,Set.of(),q->q.distSqr(p.blockPosition())<=64*64);
-                if(bell==null||people.stream().noneMatch(v->v.blockPosition().distSqr(bell)<32*32))throw new IllegalStateException("64 格内没有同时观察到村民与钟");
-                target=bell;nav=new Navigator(target,3);
-            }
-            if(!nav.tick(m)){message=nav.status();return false;}
-            if(!m.level.getBlockState(target).is(Blocks.BELL))throw new IllegalStateException("村钟已移动");
-            Atlas.mark(m,"村钟",target,true);Atlas.mark(m,"村庄",p.blockPosition(),false);message="已记下村庄与村钟";return true;
-        }
         if(target==null){
             if(!(m.hitResult instanceof BlockHitResult h)||h.getType()!=HitResult.Type.BLOCK)throw new IllegalStateException("请先对准要操作的方块");
             target=h.getBlockPos().immutable();original=Pilot.block(m,target);

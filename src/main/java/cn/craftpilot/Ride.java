@@ -14,6 +14,43 @@ import java.util.*;
 final class Ride implements RunStep {
     final BlockPos goal;final String type;Entity passenger;
     Entity mount;int ticks,wait,stuck,off;double best=Double.MAX_VALUE;
+    private BlockPos launch;
+    private int startBoatCount,slot=-1;
+    private String boatId;
+    private boolean missed;
+    private Navigator.Terrain grid;
+    private boolean railExit;
+    private void startBoat(Minecraft m){
+        var p=m.player;var stack=p.getMainHandItem();
+        if(launch==null){
+            boatId=SurvivalHands.item(stack);
+            if(!p.onGround()||p.isCreative()||!boatId.endsWith("_boat")||boatId.contains("chest")||ProtectedStacks.locked(stack)||
+                !stack.getComponentsPatch().isEmpty()||Workshop.usable(m,boatId)<1)throw new IllegalStateException("对准空船，或手持普通船对准近岸水面");
+            var eye=p.getEyePosition();
+            var hit=m.level.clip(new net.minecraft.world.level.ClipContext(eye,eye.add(p.getLookAngle().scale(Math.min(4,p.blockInteractionRange()))),
+                net.minecraft.world.level.ClipContext.Block.COLLIDER,net.minecraft.world.level.ClipContext.Fluid.SOURCE_ONLY,p));
+            var pos=hit.getBlockPos();
+            if(hit.getType()!=HitResult.Type.BLOCK||!m.level.getBlockState(pos).is(Blocks.WATER)||!water(m,pos)
+                ||!m.level.getEntities(p,new AABB(pos).inflate(1.5),e->e.isAlive()).isEmpty())throw new IllegalStateException("请对准身边无实体的平静水面");
+            for(int i=0;i<9;i++)if(p.getInventory().getItem(i).isEmpty()&&!Control.cfg.protectedSlots.contains(i)){slot=i;break;}
+            launch=pos.immutable();startBoatCount=Workshop.count(m,boatId);
+            if(!m.gameMode.useItem(p,InteractionHand.MAIN_HAND).consumesAction())throw new IllegalStateException("放船未获接受");
+            message="确认新放置的船";wait=5;return;
+        }
+        if(wait-->0)return;
+        if(ticks>45)throw new IllegalStateException("未能唯一核对新船或驾驶位");
+        if(Workshop.count(m,boatId)>=startBoatCount)return;
+        var vessels=m.level.getEntitiesOfClass(AbstractBoat.class,new AABB(launch).inflate(1.6),v->v.isAlive()&&!v.isVehicle()&&Combat.id(v).equals(boatId));
+        if(vessels.size()!=1)return;
+        var vessel=vessels.getFirst();
+        if(!p.isWithinEntityInteractionRange(vessel,0)||!p.hasLineOfSight(vessel))throw new IllegalStateException("请靠近已放置的船");
+        if(!stack.isEmpty()){
+            if(slot<0||!p.getInventory().getItem(slot).isEmpty())throw new IllegalStateException("请留一个空快捷栏用于登船");
+            p.getInventory().setSelectedSlot(slot);return;
+        }
+        mount=vessel;Mooring.remember(m,mount);Combat.face(m,mount.getBoundingBox().getCenter().subtract(p.getEyePosition()));
+        m.gameMode.interact(p,mount,new EntityHitResult(mount,mount.getBoundingBox().getCenter()),InteractionHand.MAIN_HAND);wait=10;
+    }
     String message="核实载具";
     Ride(Directive d){goal=new BlockPos(d.x(),d.y(),d.z());type=d.item();}
     public String status(){return message;}
@@ -21,18 +58,21 @@ final class Ride implements RunStep {
         var o=m.options;o.keyUp.setDown(false);o.keyLeft.setDown(false);o.keyRight.setDown(false);o.keyShift.setDown(false);o.keyDown.setDown(false);
     }
     private boolean water(Minecraft m,BlockPos q){
-        if(!m.level.isLoaded(q)||Atlas.forbidden(q))return false;
+        if(!m.level.isLoaded(q)||!m.level.getWorldBorder().isWithinBounds(q)||Atlas.forbidden(q))return false;
         for(int dy=0;dy>=-1;dy--){
             var b=q.above(dy);
-            if(m.level.getBlockState(b).is(Blocks.WATER)&&m.level.getBlockState(b.above()).isAir()&&m.level.getBlockState(b.above(2)).isAir()
+            if(!Atlas.forbidden(b)&&m.level.getBlockState(b).is(Blocks.WATER)&&m.level.getFluidState(b).isSource()&&m.level.getBlockState(b.above()).isAir()&&m.level.getBlockState(b.above(2)).isAir()
                 &&!m.level.getBlockState(b.below()).is(Blocks.MAGMA_BLOCK))return true;
         }
         return false;
     }
     public boolean tick(Minecraft m){
-        var p=m.player;var grid=new Navigator.Terrain(m.level);
+        var p=m.player;if(grid==null)grid=new Navigator.Terrain(m.level);
         if(++ticks>3600||p.isInLava()||Combat.threat(m))throw new IllegalStateException("载具行程已暂停");
         if(mount==null){
+            if(p.blockPosition().distSqr(goal)>96*96||!grid.stand(goal)||Atlas.forbidden(goal))throw new IllegalStateException("需要96格内可落脚的目的地");
+            if(type.equals("cart")&&Atlas.restricted())throw new IllegalStateException("铁轨无法保证绕开禁区或边界，已停止上车");
+            if(type.equals("boat")&&(launch!=null||!(m.hitResult instanceof EntityHitResult))){startBoat(m);return false;}
             if(!(m.hitResult instanceof EntityHitResult h)||!p.isWithinEntityInteractionRange(h.getEntity(),0)||!p.hasLineOfSight(h.getEntity()))
                 throw new IllegalStateException("先对准身边的空载具");
             mount=h.getEntity();
@@ -56,7 +96,12 @@ final class Ride implements RunStep {
         if(!mount.isAlive())throw new IllegalStateException("载具已丢失");
         if(off>0){
             cancel(m);
-            if(!p.isPassenger()&&p.onGround()&&p.blockPosition().distSqr(goal)<25&&grid.stand(p.blockPosition())){
+            if(!p.isPassenger()&&p.onGround()&&(railExit||p.blockPosition().distSqr(goal)<25)&&grid.stand(p.blockPosition())){
+                if(type.equals("horse")){
+                    if(!(mount instanceof AbstractHorse horse)||horse.getItemBySlot(EquipmentSlot.SADDLE).isEmpty()||p.distanceToSqr(mount)>36)throw new IllegalStateException("坐骑离开停靠点或鞍具不明");
+                    Mooring.remember(m,mount);Atlas.mark(m,"坐骑停靠点",mount.blockPosition(),false);
+                }
+                if(railExit){Atlas.mark(m,"临时下车点",p.blockPosition(),false);throw new IllegalStateException("已错过站点，在安全位置下车并记下路标");}
                 Atlas.mark(m,"停靠点",mount.blockPosition(),false);message=passenger==null?"已安全下车":"到站，船上已核对1名村民";return true;
             }
             if(++off>25)throw new IllegalStateException("请核实下车位置");return false;
@@ -64,7 +109,20 @@ final class Ride implements RunStep {
         if(p.getVehicle()!=mount)throw new IllegalStateException("未乘上指定载具");
         var pos=mount.position();double dx=goal.getX()+.5-pos.x,dz=goal.getZ()+.5-pos.z,dist=Math.hypot(dx,dz);
         if(dist<best-.25){best=dist;stuck=0;}
-        if(++stuck>90)throw new IllegalStateException("行程受阻，已松开按键");
+        if(Atlas.forbidden(mount.blockPosition())||Atlas.forbidden(goal))throw new IllegalStateException("载具已到活动边界，请接管");
+        if(++stuck>90&&!type.equals("cart"))throw new IllegalStateException("行程受阻，已松开按键");
+        if(type.equals("cart")){
+            if(best<5&&dist>best+2.5||stuck>140&&mount.getDeltaMovement().horizontalDistance()<.03)missed=true;
+            if(missed){
+                cancel(m);
+                var landing=BlockPos.containing(mount.getDismountLocationForPassenger(p));
+                if(grid.stand(landing)&&!BaseRailBlock.isRail(m.level,landing)&&mount.getDeltaMovement().horizontalDistance()<.28){
+                    railExit=true;off=1;m.options.keyShift.setDown(true);message="已错过站点，核对临时下车点";return false;
+                }
+                if(stuck>300)throw new IllegalStateException("未找到安全下车点，请手动接管矿车");
+                message="已错过站点，等待安全下车点";return false;
+            }
+        }
         if(dist<3.5&&Math.abs(pos.y-goal.getY())<2){
             var landing=BlockPos.containing(mount.getDismountLocationForPassenger(p));
             if(grid.stand(landing)&&landing.distSqr(goal)<25&&mount.getDeltaMovement().horizontalDistance()<.32){
@@ -77,13 +135,16 @@ final class Ride implements RunStep {
             message="沿铁轨前进，距站点 "+Math.round(dist);return false;
         }
         double desired=Math.atan2(-dx,dz);boolean boat=type.equals("boat")||type.equals("ferry");
-        if(boat&&mount.getControllingPassenger()!=p)throw new IllegalStateException("未取得船只驾驶位");
+        if((boat||type.equals("horse"))&&mount.getControllingPassenger()!=p)throw new IllegalStateException("未取得船只驾驶位");
         boolean good=false;
         for(int angle:new int[]{0,20,-20,45,-45,75,-75}){
             double a=desired+Math.toRadians(angle);boolean safe=true;
-            for(int n=1;n<=Math.min(4,Math.ceil(dist));n++){
-                var b=BlockPos.containing(pos.x-Math.sin(a)*n,pos.y,pos.z+Math.cos(a)*n);
-                if(boat?!water(m,b):!grid.stand(b)||!grid.open(b.above(2))){safe=false;break;}
+            int nmax=(int)Math.min(4,Math.max(1,Math.ceil(dist-(boat?2:1))));
+            for(int n=1;n<=nmax&&safe;n++){
+                for(double side:new double[]{0,-.68,.68}){
+                    var b=BlockPos.containing(pos.x-Math.sin(a)*n+Math.cos(a)*side,pos.y,pos.z+Math.cos(a)*n+Math.sin(a)*side);
+                    if(boat?!water(m,b):!grid.stand(b)||!grid.open(b.above(2))||!grid.open(b.above(3))){safe=false;break;}
+                }
             }
             if(safe){desired=a;good=true;break;}
         }

@@ -28,6 +28,7 @@ record Directive(String op,String item,int n,int x,int y,int z){
         if(goal.contains("报价"))text.append("读取村民报价用 offers villager。");
         if(local(goal).stream().anyMatch(d->d.op().equals("ride")))text.append("只返回用户已指定的载具目的地 user_ride，无需参数。");
         var fixed=local(goal);
+        if(fixed.size()>1&&(goal.startsWith("订单")||goal.startsWith("批量制作")))text.append("订单内容已在本地核对，若可行只返回一个 user_order 步骤。");
         if(fixed.size()==1&&!fixed.getFirst().op().equals("waypoint"))text.append("用户已有精确动作，如现场允许请只返回一个 op 为 user_order 的步骤，将按原参数执行。");
         if(community)text.append("follow 填生物ID，n为跟随秒数1..60。");
         if(goal.matches(".*(收割|农场|收菜|农田|收获|剪羊毛|挤奶|牛奶|整理|背包).*"))
@@ -62,6 +63,9 @@ record Directive(String op,String item,int n,int x,int y,int z){
         JsonArray arr=JsonParser.parseString(raw).getAsJsonObject().getAsJsonArray("steps");
         if(arr==null || arr.size()>16 || arr.isEmpty())throw new IllegalArgumentException("任务无法分解为已支持的动作");
         var out=new ArrayList<Directive>();
+        if((goal.startsWith("订单")||goal.startsWith("批量制作"))&&arr.size()==1&&arr.get(0).getAsJsonObject().get("op").getAsString().equals("user_order")){
+            var order=local(goal);if(order.isEmpty()||order.stream().anyMatch(d->!d.valid()))throw new IllegalArgumentException("请核对订单");return order;
+        }
         for(var entry:arr){
             var o=entry.getAsJsonObject();
             String op=o.get("op").getAsString();
@@ -118,6 +122,19 @@ record Directive(String op,String item,int n,int x,int y,int z){
     }
     static List<Directive> local(String goal){
         String g=Intent.digits(goal.strip()).replaceAll("\\s+","");
+        var support=SupplyActions.local(g);if(!support.isEmpty())return support;
+        if(g.matches("先回家|先回基地"))return List.of(make("home","base",1));
+        if(g.startsWith("订单")||g.startsWith("批量制作")){
+            var list=new ArrayList<Directive>();
+            for(var one:g.replaceFirst("^(订单|批量制作)[：:]?","").split("[，,、；;]")){
+                if(one.length()>60||one.isEmpty()||one.startsWith("订单")||one.startsWith("批量制作"))return List.of();
+                var parsed=local("合成"+one.replaceFirst("^(制作|合成)",""));
+                if(parsed.size()!=1||!parsed.getFirst().op().equals("craft")||!parsed.getFirst().valid()||list.size()>=16)return List.of();
+                var order=parsed.getFirst();var old=list.stream().filter(d->d.item().equals(order.item())).findFirst().orElse(null);
+                if(old!=null){list.remove(old);list.add(make("craft",old.item(),old.n()+order.n()));}else list.add(order);
+            }
+            return List.copyOf(list);
+        }
         if(g.matches("建临时避难所|搭避难所"))return List.of(make("shelter","stone",1));
         if(g.matches("整理背包|背包排序"))return List.of(make("sort","bag",1));
         if(g.matches("挤奶|剪羊毛"))return List.of(g.equals("挤奶")?make("milk","cow",1):make("shear","sheep",1));
@@ -125,7 +142,12 @@ record Directive(String op,String item,int n,int x,int y,int z){
         var pickup=Pattern.compile("(?:帮我|给我)?(?:只|仅)?(?:再|新增|多|额外)?(?:拾取|捡起|捡到|捡够|捡)([0-9]{1,2})(?:块|个|支|根)?(原木|木头|木板|火把|铁锭|煤炭|木炭|钻石|圆石|木棍|[a-z_]+)(?:[，,]?不砍(?:树)?)?").matcher(g);
         if(pickup.matches())return List.of(make("pickup",Intent.item(pickup.group(2)),Integer.parseInt(pickup.group(1))));
         var condition=Intent.conditional(g);if(!condition.isEmpty())return condition;
-        var repeat=Pattern.compile("(?:重复)?([0-9]{1,2})(?:轮|次)[，,]?(剪羊毛|挤奶|整理背包)").matcher(g);
+        var tailRepeat=Pattern.compile("(剪羊毛|挤奶|整理背包|农场轮值)[，,]?(?:只做|只|最多|做|重复)([0-9]{1,2})(?:轮|次)").matcher(g);
+        if(tailRepeat.matches()){
+            if(tailRepeat.group(1).equals("农场轮值"))return SupplyActions.local("农场轮值"+tailRepeat.group(2)+"轮");
+            g="重复"+tailRepeat.group(2)+"次"+tailRepeat.group(1);
+        }
+        var repeat=Pattern.compile("(?:重复|只做|最多)?([0-9]{1,2})(?:轮|次)[，,]?(剪羊毛|挤奶|整理背包)").matcher(g);
         if(repeat.matches()){
             int times=Integer.parseInt(repeat.group(1));if(times<1||times>8)return List.of();
             var d=local(repeat.group(2)).getFirst();
@@ -178,7 +200,7 @@ record Directive(String op,String item,int n,int x,int y,int z){
         if(m.matches())return List.of(new Directive("walk","",0,Integer.parseInt(m.group(1)),Integer.parseInt(m.group(2)),Integer.parseInt(m.group(3))));
         m=Pattern.compile("(?:采集|收集)(\\d{1,2})(?:个|块)?原木").matcher(g);
         if(m.matches())return List.of(make("gather","log",Integer.parseInt(m.group(1))));
-        m=Pattern.compile("(合成|制作|装备)(\\d{1,2})?(?:个|把|根|块)?([a-z_]+|木板|木棍|工作台|木镐|木斧|木剑|石镐|石斧|箱子|熔炉|火把|弓|箭|铁镐|铁剑|石剑|钻石镐|铁头盔|铁胸甲|铁护腿|铁靴子|盾牌|铁桶|末影之眼|烈焰粉|打火石)(?:到第?(\\d)格?)?").matcher(g);
+        m=Pattern.compile("(合成|制作|装备)(\\d{1,2})?(?:个|把|根|块|支|张)?([a-z_]+|木板|木棍|工作台|木镐|木斧|木剑|石镐|石斧|箱子|熔炉|火把|弓|箭|铁镐|铁剑|石剑|钻石镐|铁头盔|铁胸甲|铁护腿|铁靴子|盾牌|铁桶|末影之眼|烈焰粉|打火石)(?:到第?(\\d)格?)?").matcher(g);
         if(!m.matches())return List.of();
         String id=switch(m.group(3)){
             case "木板" -> "planks";case "木棍" -> "stick";case "工作台" -> "crafting_table";

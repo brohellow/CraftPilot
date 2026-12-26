@@ -74,8 +74,9 @@ final class Storage implements RunStep {
                 bagStart=saved.startBag;boxStart=saved.startBox;
             }
             index(m);
+            Logistics.beforeTransfer(m,this);
             if(Pilot.job!=null)Pilot.job.checkpoint("已记录容器与背包起始数量");
-            if(deposit&&bagStart-amount<Intent.reserve(id))throw new IllegalStateException("已触及物品保留量");
+            if(deposit&&(bagStart-amount<Intent.reserve(id)||Workshop.usable(m,id)<amount-moved))throw new IllegalStateException("已触及物品保留量");
             if((deposit?bagStart:boxStart)<amount)throw new IllegalStateException("可转移物品不足");
         }
         if(!menu.getCarried().isEmpty())throw new IllegalStateException("请先放下鼠标物品");
@@ -87,12 +88,13 @@ final class Storage implements RunStep {
         for(var slot:menu.slots){
             var stack=slot.getItem();
             if((slot.container==m.player.getInventory())==deposit&&slot.mayPickup(m.player)&&item(stack).equals(id)
-               &&stack.getComponentsPatch().isEmpty()){from=slot;break;}
+               &&stack.getComponentsPatch().isEmpty()&&!ProtectedStacks.locked(stack)){from=slot;break;}
         }
         if(from==null)throw new IllegalStateException("缺少可转移的普通物品");
         var stack=from.getItem();
         for(var slot:menu.slots){
             if((slot.container==m.player.getInventory())==deposit||!slot.mayPlace(stack))continue;
+            if(ProtectedStacks.locked(slot.getItem())||slot.container==m.player.getInventory()&&Control.cfg.protectedSlots.contains(slot.getContainerSlot()))continue;
             if(slot.getItem().isEmpty()||ItemStack.isSameItemSameComponents(slot.getItem(),stack)
                     &&slot.getItem().getCount()<slot.getMaxStackSize(stack)){to=slot;break;}
         }

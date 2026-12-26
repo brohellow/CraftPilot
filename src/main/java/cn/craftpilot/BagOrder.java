@@ -34,7 +34,8 @@ final class BagOrder implements RunStep {
         }
         if(i==36)return true;
         var inv=m.player.getInventory();int best=i;
-        for(int j=i+1;j<36;j++)if(key(inv.getItem(j)).compareTo(key(inv.getItem(best)))<0)best=j;
+        if(ProtectedStacks.held(inv.getItem(i))){i++;return false;}
+        for(int j=i+1;j<36;j++)if(!ProtectedStacks.held(inv.getItem(j))&&key(inv.getItem(j)).compareTo(key(inv.getItem(best)))<0)best=j;
         if(best!=i){
             click(m,best);click(m,i);if(!menu.getCarried().isEmpty())click(m,best);delay=4;
         }

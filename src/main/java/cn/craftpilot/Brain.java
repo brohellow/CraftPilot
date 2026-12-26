@@ -97,15 +97,23 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps,boolean c
             case "missing" -> "请在模型设置中填写 API Key";
             case "HTTP 401","HTTP 403" -> "密钥或访问权限无效 · "+code;
             case "HTTP 404" -> "请检查接口地址和模型名 · 404";
-            case "incomplete" -> "模型输出被截断，已暂停";
+            case "length" -> "上游达到输出上限，未执行残缺动作";
+            case "short","incomplete" -> "响应流提前断开，未执行残缺动作";
+            case "empty" -> "上游没有返回正文";
+            case "invalid_json" -> "未收到完整的 JSON 对象";
+            case "stream_error" -> "上游响应中途报错";
+            case "filter" -> "上游拦截了输出";
+            case "unsupported" -> "上游返回了非对话结束状态";
+            case "size" -> "上游响应超出读取上限";
             case "HTTP 400","HTTP 422" -> "接口不接受请求格式，可尝试兼容模式";
             case "HTTP 429" -> "调用过快或额度不足 · 429";
             default -> code.matches("HTTP [0-9]{3}")?"模型服务返回 "+code:"模型返回格式不匹配";
         };
     }
-    CompletableFuture<Action> next(String goal,JsonObject state,List<String> history) {
+    CompletableFuture<Action> next(String goal,JsonObject state,List<String> history){return next(goal,state,history,0);}
+    CompletableFuture<Action> next(String goal,JsonObject state,List<String> history,int attempt) {
         String input=JSON.toJson(Map.of("goal",goal,"observation",state,"history",history.subList(Math.max(0,history.size()-6),history.size())));
-        var raw=ask(PROMPT,input,96);
+        var raw=ask(PROMPT,input,96,"动作",attempt);
         var parsed=raw.thenApply(Action::parse);
         parsed.whenComplete((a,error)->{if(parsed.isCancelled())raw.cancel(true);});
         return parsed;
@@ -114,7 +122,10 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps,boolean c
         return ask(prompt,input,limit,limit==1800?"建筑":limit==600?"规划":"动作");
     }
     CompletableFuture<String> ask(String prompt,String input,int limit,String kind){
-        return send(prompt,input,limit,key(),kind);
+        return ask(prompt,input,limit,kind,0);
+    }
+    CompletableFuture<String> ask(String prompt,String input,int limit,String kind,int attempt){
+        return send(prompt,input,limit,key(),kind,attempt);
     }
     static CompletableFuture<List<String>> models(String url,String env,String draft){
         String endpoint=chatUrl(url);
@@ -129,27 +140,33 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps,boolean c
     }
     CompletableFuture<String> probe(String draft){
         return send("Output only this JSON object: {\"goal\":\"progress\"}","Connection test",96,
-            SESSION.equals(keyEnv)?draft:key(),"连通验证").orTimeout(45,TimeUnit.SECONDS);
+            SESSION.equals(keyEnv)?draft:key(),"连通验证",0).orTimeout(90,TimeUnit.SECONDS);
     }
-    private CompletableFuture<String> send(String prompt,String input,int limit,String key,String kind){
+    private CompletableFuture<String> send(String prompt,String input,int limit,String key,String kind,int attempt){
         if(!validKey(key))
             return CompletableFuture.failedFuture(new IllegalArgumentException("missing"));
         boolean ollama=endpoint.endsWith("/api/chat");
         var data=new LinkedHashMap<String,Object>();
         data.put("model",model);
-        data.put("stream",!ollama&&!compatible);
-        if(!ollama&&!compatible)data.put("max_tokens",Math.max(256,limit*2));
+        boolean streaming=!ollama&&!compatible&&attempt==0;
+        int cap=ollama?Math.max(limit,512):Math.max(4096,limit*4);
+        if(attempt>0)cap=Math.min(16384,cap*2);
+        if(!ollama&&(compatible||attempt>=2))cap=0;
+        data.put("stream",streaming);
+        if(!ollama&&cap>0)data.put("max_tokens",cap);
+        if(attempt>0)prompt+="\n上次回答未完整送达。重新给出最短的单个完整 JSON 对象，不加解释或代码围栏。";
         if(ollama) {
             data.put("think",false);
-            data.put("options",Map.of("temperature",0,"num_predict",limit));
+            data.put("options",Map.of("temperature",0,"num_predict",cap));
             data.put("format","json");
         }
         data.put("messages",List.of(
             Map.of("role","system","content",prompt),Map.of("role","user","content",input)));
         String body=JSON.toJson(data);
-        var req=HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(limit>96?180:60))
+        int deadline=kind.equals("建筑")?Math.max(120,Control.cfg.deadline):Control.cfg.deadline;
+        var req=HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(deadline))
             .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body));
         if(!key.isBlank())req.header("Authorization","Bearer "+key);
-        return ModelTransport.request(HTTP,req.build(),model,body.getBytes(StandardCharsets.UTF_8).length,ollama,limit>96?180:60,kind);
+        return ModelTransport.request(HTTP,req.build(),model,body.getBytes(StandardCharsets.UTF_8).length,ollama,deadline,kind,attempt,cap);
     }
 }

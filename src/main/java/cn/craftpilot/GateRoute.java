@@ -215,16 +215,60 @@ final class GateRoute implements RunStep {
             default->throw new IllegalStateException("旅程无效");
         };
     }
+    static BlockPos linkedPortal(Minecraft m,BlockPos at){
+        if(at==null||!m.level.isLoaded(at))return null;
+        if(NETHER.test(m.level.getBlockState(at)))return at.immutable();
+        BlockPos best=null;double nearest=Double.MAX_VALUE;
+        for(var q:BlockPos.betweenClosed(at.offset(-2,-2,-2),at.offset(2,3,2))){
+            if(!m.level.isLoaded(q)||!NETHER.test(m.level.getBlockState(q)))continue;
+            double d=q.distSqr(at);
+            if(d<nearest){best=q.immutable();nearest=d;}
+        }
+        if(best==null)return null;
+        var open=new ArrayDeque<BlockPos>();var connected=new HashSet<BlockPos>();open.add(best);
+        while(!open.isEmpty()&&connected.size()<512){
+            var q=open.removeFirst();if(!connected.add(q))continue;
+            for(var side:Direction.values()){
+                var next=q.relative(side);
+                if(m.level.isLoaded(next)&&NETHER.test(m.level.getBlockState(next))&&!connected.contains(next))open.addLast(next);
+            }
+        }
+        for(var q:BlockPos.betweenClosed(at.offset(-2,-2,-2),at.offset(2,3,2)))
+            if(m.level.isLoaded(q)&&NETHER.test(m.level.getBlockState(q))&&!connected.contains(q))return null;
+        return best;
+    }
+    private int backIndex=-2;
     private boolean nether(Minecraft m){
         if(build!=null){
             if(build.tick(m)){portal=build.result();build=null;}
             else message=build.status();
             return false;
         }
-        if(mode.equals("home")&&home!=null&&flat(home,m.player.blockPosition())>32){
-            travel(m,home,5,"沿原路返回地狱门");return false;
-        }
-        portal=nearNetherGate(m);
+        if(mode.equals("home")&&home!=null){
+            var j=Pilot.run==null?null:Pilot.run.j;
+            var here=m.player.blockPosition();
+            if(j!=null&&!j.netherTrail.isEmpty()&&here.distSqr(home)>64){
+                var list=j.netherTrail;
+                if(backIndex==-2){
+                    double best=Double.MAX_VALUE;int start=-1;
+                    for(int i=list.size()-1;i>=0;i--){
+                        double d=list.get(i).pos().distSqr(here);if(d<best){best=d;start=i;}
+                    }
+                    if(best>48*48)throw new IllegalStateException("已偏离要塞返程路径，请回到记录点附近");
+                    backIndex=start;
+                }
+                while(backIndex>=0&&list.get(backIndex).pos().distSqr(here)<=4)backIndex--;
+                if(backIndex>=0){
+                    var next=list.get(backIndex).pos();
+                    if(next.distSqr(here)>48*48||!Recovery.safe(m,next))throw new IllegalStateException("返程路标有危险或地形变化，请重新核对");
+                    walk(next,1,"沿要塞来路返回 · 剩余 "+backIndex);return false;
+                }
+            }
+            var entry=j!=null&&j.netherGate!=null?j.netherGate.pos():home;
+            if(entry.distSqr(here)>64){travel(m,entry,3,"沿原路返回地狱门");return false;}
+            portal=linkedPortal(m,entry);
+            if(portal==null)throw new IllegalStateException("记录的返程门失效或附近有多个入口，已停止");
+        }else portal=nearNetherGate(m);
         if(portal==null){
             if(mode.equals("home")){
                 if(home!=null&&home.distSqr(m.player.blockPosition())>36){travel(m,home,5,"返回下界入口");return false;}
@@ -239,6 +283,7 @@ final class GateRoute implements RunStep {
         BlockPos here=m.player.blockPosition();
         if(spawner==null)spawner=nearest(m,SPAWNER,7,Set.of());
         if(spawner!=null){
+            if(Pilot.run!=null)Pilot.run.j.fortress(m,spawner);
             if(spawner.distSqr(here)<=144){message="已到达下界要塞刷怪笼附近";return true;}
             travel(m,spawner,8,"接近下界要塞刷怪笼");return false;
         }
@@ -400,6 +445,7 @@ final class GateRoute implements RunStep {
                 message="等待地狱门冷却";return false;
             }
             entering=true;
+            if(Pilot.run!=null)Pilot.run.j.enter(m.level.dimension().identifier().toString(),portal);
         }
         if(++manualTicks>240)throw new IllegalStateException("传送未生效，请检查入口是否有障碍");
         double dx=portal.getX()+.5-p.getX(),dz=portal.getZ()+.5-p.getZ();

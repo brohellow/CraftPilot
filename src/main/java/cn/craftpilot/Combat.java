@@ -38,7 +38,26 @@ final class Combat implements RunStep {
     private String message="检查战斗环境";
     private int ticks, empty, beforeFood=-1, eatStart, quiet, lastHit=-100, waits;
     private boolean eating, retreat,shield;
-    private int nextGuard;
+    private int nextGuard,coverUntil;
+    private Navigator cover;
+    private boolean seekCover(Minecraft m,Entity threat){
+        if(cover!=null){
+            if(ticks>coverUntil||m.player.isUsingItem()){cover.cancel(m);cover=null;return false;}
+            try{if(cover.tick(m)){cover.cancel(m);cover=null;}}catch(IllegalStateException blocked){cover.cancel(m);cover=null;}
+            message="避开来袭射线，靠近掩体";return true;
+        }
+        if(threat==null||ticks<coverUntil+25||m.player.getHealth()>=14||m.player.distanceToSqr(threat)<25||
+            !(threat instanceof Blaze||PREY.get("arrow").contains(id(threat)))||!m.player.onGround())return false;
+        var here=m.player.blockPosition();var grid=new Navigator.Terrain(m.level);coverUntil=ticks;
+        for(var dir:net.minecraft.core.Direction.Plane.HORIZONTAL){
+            var q=here.relative(dir);
+            if(!grid.stand(q)||!grid.transition(here,q)||q.distSqr(threat.blockPosition())<25)continue;
+            if(!clear(m,threat.getEyePosition(),Vec3.atBottomCenterOf(q).add(0,1.5,0))&&!clear(m,threat.getEyePosition(),Vec3.atCenterOf(q))){
+                lower(m);shot.cancel(m);stopPath(m);cover=new Navigator(q,0);coverUntil=ticks+24;return true;
+            }
+        }
+        return false;
+    }
     private void lower(Minecraft m){
         if(!shield)return;
         m.options.keyUse.setDown(false);shield=false;
@@ -109,14 +128,19 @@ final class Combat implements RunStep {
     }
     static boolean equip(Minecraft m,String id){
         var p=m.player;
-        if(SurvivalHands.item(p.getMainHandItem()).equals(id))return true;
+        if(SurvivalHands.item(p.getMainHandItem()).equals(id)&&!ProtectedStacks.locked(p.getMainHandItem()))return true;
         if(p.isUsingItem())return false;
         var inv=p.getInventory();
-        for(int i=0;i<9;i++)if(SurvivalHands.item(inv.getItem(i)).equals(id)){
+        for(int i=0;i<9;i++)if(SurvivalHands.item(inv.getItem(i)).equals(id)&&!ProtectedStacks.locked(inv.getItem(i))){
             inv.setSelectedSlot(i);return false;
         }
-        Workshop.equip(id,inv.getSelectedSlot()+1).tick(m);
-        return false;
+        for(int offset=0;offset<9;offset++){
+            int slot=(inv.getSelectedSlot()+offset)%9;
+            if(Control.cfg.protectedSlots.contains(slot)||ProtectedStacks.locked(inv.getItem(slot)))continue;
+            Workshop.equip(id,slot+1).tick(m);
+            return false;
+        }
+        throw new IllegalStateException("没有可用的快捷栏，请先解锁一格");
     }
     static String first(Minecraft m,List<String> choices){
         for(String item:choices)if(Workshop.count(m,item)>Intent.reserve(item))return item;
@@ -148,6 +172,7 @@ final class Combat implements RunStep {
     }
     public void cancel(Minecraft m){
         lower(m);stopPath(m);
+        if(cover!=null){cover.cancel(m);cover=null;}
         shot.cancel(m);
         if(meal!=null){meal.cancel(m);meal=null;}
         if(eating){
@@ -242,6 +267,7 @@ final class Combat implements RunStep {
         int have=goal.equals("food")?foodCount(m):guard?0:Workshop.count(m,goal);
         if(!guard && have>=want){cancel(m);message="背包已确认 "+goal+" "+have+"/"+want;return true;}
         Entity next=danger(m);
+        if(seekCover(m,next))return false;
         if(shield&&(ticks>=nextGuard-9||next!=target||next==null||p.distanceToSqr(next)>36))lower(m);
         if(next!=null&&p.distanceToSqr(next)<36&&SurvivalHands.item(p.getOffhandItem()).equals("shield")
             &&(shield||ticks>=nextGuard&&(!p.isUsingItem()&&p.getAttackStrengthScale(.5f)<.8||next instanceof Creeper c&&c.getSwellDir()>0))){
@@ -291,7 +317,7 @@ final class Combat implements RunStep {
         if(!(next instanceof EnderMan) && (next instanceof Blaze || next instanceof Creeper ||
             (!goal.equals("arrow") && PREY.get("arrow").contains(id(next))))
             && dist<48*48 && shot.available(m) && shot.tick(m,next,next.getBoundingBox().getCenter(),Vec3.ZERO)){
-            stopPath(m);message="弓箭瞄准 "+id(next);return false;
+            stopPath(m);message=(shot.cross?"弩箭瞄准 ":"弓箭瞄准 ")+id(next);return false;
         }
         shot.cancel(m);
         follow(m,next,false);return false;
@@ -301,15 +327,34 @@ final class Combat implements RunStep {
     static final class Shot {
         private Entity drawing;
         private int cool,age;
-        private boolean fired;
+        private boolean fired,cross;
+        private static boolean ordinaryCharged(net.minecraft.world.item.ItemStack s){
+            var charges=s.get(net.minecraft.core.component.DataComponents.CHARGED_PROJECTILES);
+            return charges!=null&&charges.items().size()==1&&charges.contains(net.minecraft.world.item.Items.ARROW);
+        }
+        private static boolean usable(net.minecraft.world.item.ItemStack s){
+            return !s.isEmpty()&&!Vitals.worn(s)&&!ProtectedStacks.locked(s);
+        }
+        private static int crossSlot(Minecraft m){
+            for(int i=0;i<9;i++){
+                var s=m.player.getInventory().getItem(i);
+                if(!s.is(net.minecraft.world.item.Items.CROSSBOW)||!usable(s))continue;
+                if(ordinaryCharged(s))return i;
+                if(net.minecraft.world.item.CrossbowItem.isCharged(s)||s.isEnchanted())continue;
+                var ammo=m.player.getProjectile(s);
+                if(ammo.is(net.minecraft.world.item.Items.ARROW)&&ammo.getComponentsPatch().isEmpty()
+                    &&!ProtectedStacks.locked(ammo)&&Workshop.usable(m,"arrow")>0)return i;
+            }
+            return -1;
+        }
         boolean available(Minecraft m){
-            return Workshop.count(m,"bow")>0 && Workshop.count(m,"arrow")>0;
+            return crossSlot(m)>=0||Workshop.count(m,"bow")>0&&Workshop.usable(m,"arrow")>0;
         }
         boolean fired(){return fired;}
         void cancel(Minecraft m){
             if(drawing==null)return;
             m.options.keyUse.setDown(false);
-            if(m.player!=null && m.player.isUsingItem() && SurvivalHands.item(m.player.getUseItem()).equals("bow")){
+            if(m.player!=null && m.player.isUsingItem() && Set.of("bow","crossbow").contains(SurvivalHands.item(m.player.getUseItem()))){
                 // Changing the selected slot cancels a drawn bow without releasing a stray arrow.
                 var inv=m.player.getInventory();inv.setSelectedSlot((inv.getSelectedSlot()+1)%9);
                 m.player.stopUsingItem();
@@ -320,14 +365,15 @@ final class Combat implements RunStep {
             double t=flight(offset,velocity);
             return t<0 ? null : launch(offset,velocity,t);
         }
-        private static double flight(Vec3 offset,Vec3 velocity){
+        private static double flight(Vec3 offset,Vec3 velocity){return flight(offset,velocity,3);}
+        private static double flight(Vec3 offset,Vec3 velocity,double speed){
             // Solve for the first, low flight-time root. F(t) = |v0| - 3.
             double lo=0,hi=.5;
-            for(;hi<=62 && launch(offset,velocity,hi).lengthSqr()>9;hi+=.5)lo=hi;
+            for(;hi<=62 && launch(offset,velocity,hi).lengthSqr()>speed*speed;hi+=.5)lo=hi;
             if(hi>62)return -1;
             for(int i=0;i<14;i++){
                 double t=(lo+hi)/2;
-                if(launch(offset,velocity,t).lengthSqr()>9)lo=t;else hi=t;
+                if(launch(offset,velocity,t).lengthSqr()>speed*speed)lo=t;else hi=t;
             }
             return hi;
         }
@@ -339,8 +385,11 @@ final class Combat implements RunStep {
             return courseFrom(m,e,m.player.getEyePosition().add(0,-.1,0),goal,lead);
         }
         static Vec3 courseFrom(Minecraft m,Entity e,Vec3 origin,Vec3 goal,Vec3 lead){
+            return courseFrom(m,e,origin,goal,lead,3);
+        }
+        private static Vec3 courseFrom(Minecraft m,Entity e,Vec3 origin,Vec3 goal,Vec3 lead,double speed){
             Vec3 d=goal.subtract(origin);
-            double t=flight(d,lead);
+            double t=flight(d,lead,speed);
             if(t<0)return null;
             Vec3 start=launch(d,lead,t);
             Vec3 at=origin,step=start;
@@ -362,9 +411,35 @@ final class Combat implements RunStep {
             if(cool>0){cool--;return true;}
             if(!e.isAlive() || !available(m))return false;
             var p=m.player;
-            Vec3 aim=course(m,e,target,lead);
+            int slot=crossSlot(m);
+            if(drawing==null)cross=slot>=0;
+            Vec3 aim=courseFrom(m,e,p.getEyePosition().add(0,-.1,0),target,lead,cross?3.15:3);
             if(aim==null){cancel(m);return false;}
+            if(cross){
+                if(slot<0){cancel(m);return false;}
+                if(p.getInventory().getSelectedSlot()!=slot){
+                    if(drawing!=null||p.isUsingItem()){cancel(m);return false;}
+                    p.getInventory().setSelectedSlot(slot);return true;
+                }
+                var stack=p.getMainHandItem();face(m,aim);
+                if(!p.onGround()||p.getDeltaMovement().horizontalDistance()>.08){cancel(m);return false;}
+                if(ordinaryCharged(stack)){
+                    if(p.isUsingItem())return true;
+                    m.options.keyUse.setDown(false);
+                    if(!m.gameMode.useItem(p,InteractionHand.MAIN_HAND).consumesAction())return false;
+                    drawing=null;fired=true;cool=8;return true;
+                }
+                if(drawing==null){
+                    if(p.isUsingItem()||!m.gameMode.useItem(p,InteractionHand.MAIN_HAND).consumesAction())return false;
+                    drawing=e;age=0;m.options.keyUse.setDown(true);return true;
+                }
+                if(++age>65||!p.isUsingItem()||!p.getUseItem().is(net.minecraft.world.item.Items.CROSSBOW)){cancel(m);return false;}
+                if(p.getTicksUsingItem()<net.minecraft.world.item.CrossbowItem.getChargeDuration(stack,p))return true;
+                m.options.keyUse.setDown(false);m.gameMode.releaseUsingItem(p);drawing=null;cool=2;return true;
+            }
             if(!equip(m,"bow"))return true;
+            if(!usable(p.getMainHandItem())||!p.getProjectile(p.getMainHandItem()).is(net.minecraft.world.item.Items.ARROW)
+                ||ProtectedStacks.locked(p.getProjectile(p.getMainHandItem()))){cancel(m);return false;}
             boolean inEnd=m.level.dimension()==net.minecraft.world.level.Level.END;
             // Looking up throughout a full draw can anger an enderman. Send aim for the
             // final ticks only, including a full movement packet before the release.

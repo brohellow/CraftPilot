@@ -11,6 +11,14 @@ final class RunRecorder {
     private static final Gson JSON=new Gson();
     private final Path file=Journal.HOME.resolve("records").resolve(System.currentTimeMillis()+"-"+UUID.randomUUID()+".jsonl");
     private final String model;
+    private String lastStage="";
+    private final List<String> stages=new ArrayList<>();
+    void stage(Minecraft m,Journey j,String name){
+        if(name.equals(lastStage))return;
+        lastStage=name;stages.add(name);if(stages.size()>40)stages.removeFirst();
+        write(m,j,"stage",Map.of("name",name,"baseline",stages.size()==1));
+    }
+    Object stages(){return List.copyOf(stages);}
     private final int initialTorches;
     private final Deque<Map<String,Object>> history=new ArrayDeque<>();
     private final Map<String,Object> initial;
@@ -27,6 +35,7 @@ final class RunRecorder {
         initialTorches=j.torchesPlaced;
         initial=snapshot(m,j);
         objective=test;scene=test.isEmpty()?"":Reports.scene(m,initial,test);
+        stage(m,j,RunGuide.stage(m,j).name());
         write(m,j,"start",test.isEmpty()?Map.of("mode","survival"):Map.of("mode","test","objective",test));
     }
     Map<String,Object> snapshot(Minecraft m,Journey j){

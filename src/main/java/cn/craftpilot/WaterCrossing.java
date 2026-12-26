@@ -18,6 +18,7 @@ final class WaterCrossing implements RunStep {
     private final Set<BlockPos> landSeen=new HashSet<>(),waterSeen=new HashSet<>();
     private final Deque<BlockPos> path=new ArrayDeque<>();
     private Navigator approach;
+    private Navigator.Terrain memo;
     private BlockPos origin,exit;
     private Lane best;
     private double score;
@@ -39,7 +40,7 @@ final class WaterCrossing implements RunStep {
     }
     private static boolean surface(Minecraft m,BlockPos q){
         var world=m.level;
-        if(!world.isLoaded(q)||!world.getWorldBorder().isWithinBounds(q))return false;
+        if(!world.isLoaded(q)||!world.getWorldBorder().isWithinBounds(q)||Atlas.forbidden(q))return false;
         var s=world.getBlockState(q);
         if(!(s.is(Blocks.WATER)||s.is(Blocks.SEAGRASS)||s.is(Blocks.KELP)||s.is(Blocks.KELP_PLANT)
             ||s.is(Blocks.TALL_SEAGRASS))||!s.getFluidState().isSource())return false;
@@ -116,9 +117,12 @@ final class WaterCrossing implements RunStep {
         }
     }
     private void plan(Minecraft m){
-        var grid=new Navigator.Terrain(m.level);
+        if(memo==null||memo.world!=m.level)memo=new Navigator.Terrain(m.level);
+        var grid=memo;
         if(m.player.isInWater())input(m,false,true);
-        for(int i=0;i<220;i++){
+        long deadline=Perf.slice();
+        for(int i=0;i<112;i++){
+            if(i>0&&(i&7)==0&&Perf.expired(deadline))break;
             if(!dry.isEmpty()){banks(m,grid,dry.remove());continue;}
             if(wet.isEmpty()||waterSeen.size()>14000||rescue&&best!=null){
                 if(best==null)throw new IllegalStateException("未在已加载水面找到可安全到达的对岸");
@@ -149,7 +153,9 @@ final class WaterCrossing implements RunStep {
             begin(m);if(origin==null)return false;
         }
         if(!planned){
-            plan(m);return false;
+            long start=System.nanoTime();
+            try{plan(m);}finally{Perf.record(m,"water",start,landSeen.size()+waterSeen.size());}
+            return false;
         }
         if(approach!=null){
             if(!approach.tick(m)){message="步行至入水点 · "+approach.status();return false;}
@@ -163,6 +169,7 @@ final class WaterCrossing implements RunStep {
         airTicks=0;
         if(++stalled>100){retreat(m);return false;}
         var grid=new Navigator.Terrain(m.level);
+        if(ticks%4==0)Navigator.showPath(path);
         var q=path.isEmpty()?exit:path.getFirst();
         if(!grid.stand(exit)||!path.isEmpty()&&!surface(m,q)){retreat(m);return false;}
         double x=q.getX()+.5-p.getX(),z=q.getZ()+.5-p.getZ(),distance=Math.hypot(x,z);

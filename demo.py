@@ -45,6 +45,6 @@ def unpack(game,output,lib):
     print('Gallery added',idof(dest))
 if __name__=='__main__':
     test=Path(sys.argv[1])
-    out=Path('dist/CraftPilot-0.7.0-Gallery.zip')
+    out=Path('dist/CraftPilot-0.7.1-Gallery.zip')
     lib=package(test,out)
     if len(sys.argv)>2:unpack(Path(sys.argv[2]),out,lib)

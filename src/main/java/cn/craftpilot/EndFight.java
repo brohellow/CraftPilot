@@ -30,6 +30,13 @@ final class EndFight implements RunStep {
     private BlockPos destination;
     private Combat interrupt;
     private EndCrystal crystal;
+    private String phase="";
+    private void changePhase(Minecraft m,String name){
+        if(phase.equals(name))return;
+        if(!phase.isEmpty()){stopWalk(m);bow.cancel(m);crystal=null;waitForHit=0;}
+        phase=name;
+        if(Pilot.run!=null&&Pilot.run.j.recorder!=null)Pilot.run.j.recorder.stage(m,Pilot.run.j,"END_"+name);
+    }
     private Vec3 aim;
 
     public String status(){return message;}
@@ -338,7 +345,7 @@ final class EndFight implements RunStep {
         if(!m.level.dimension().equals(Level.END))throw new IllegalStateException("需要先进入末地");
         if(++ticks>48000)throw new IllegalStateException("末地战斗超时，尚未观察到击杀或返回传送门");
         if(ticks%30==1 && exit(m)){
-            cancel(m);message="已确认中央返回传送门激活";return true;
+            changePhase(m,"EXIT");cancel(m);message="已确认中央返回传送门激活";return true;
         }
         if(!landed){
             // Dragon fireballs can arrive before the fighter reaches the island.
@@ -367,6 +374,10 @@ final class EndFight implements RunStep {
         for(Entity e:m.level.entitiesForRendering()){
             if(e instanceof EnderDragon d)dragon=d;
             if(e instanceof EndCrystal c && c.isAlive() && radius(c.position())<54)crystals.add(c);
+        }
+        if(dragon!=null&&dragon.isAlive()){
+            boolean sitting=dragon.getPhaseManager().getCurrentPhase().isSitting();
+            changePhase(m,!crystals.isEmpty()&&(!sitting||radius(p.position())>18)?"CRYSTAL":sitting?"PERCH":"FLIGHT");
         }
         if(dragon!=null && dragon.dragonDeathTime>0 && dragon.getHealth()<=0){
             cancel(m);message="已观察到末影龙死亡动画";return true;

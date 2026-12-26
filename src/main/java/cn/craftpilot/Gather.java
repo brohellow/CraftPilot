@@ -21,22 +21,46 @@ final class Gather implements RunStep {
     private String sapling;
     private final Map<BlockPos,String> roots=new LinkedHashMap<>();
     private BlockPos replant;
-    private int replantWait;
+    private int replantWait,seedWait,plantMoves;
+    private DropPickup seedPickup;
+    private Navigator plantWalk;
+    private final Set<BlockPos> confirmed=new HashSet<>();
     private boolean plant(Minecraft m){
         if(Pilot.job==null||!Pilot.job.goal.contains("补种")||roots.isEmpty())return true;
         if(replant!=null){
             if(Pilot.block(m,replant).equals("minecraft:"+roots.get(replant))){
-                Pilot.job.event("sapling",replant.toShortString());roots.remove(replant);replant=null;return roots.isEmpty();
+                Pilot.job.event("sapling",replant.toShortString());roots.remove(replant);replant=null;seedWait=plantMoves=0;return roots.isEmpty();
             }
             if(++replantWait>30)throw new IllegalStateException("未核实补种 "+replant.toShortString());
             return false;
         }
         var q=roots.keySet().iterator().next();var id=roots.get(q);
-        if(Workshop.usable(m,id)<1)throw new IllegalStateException("原木已入包，补种缺少 "+id);
+        if(plantWalk!=null){
+            if(plantWalk.tick(m)){plantWalk.cancel(m);plantWalk=null;}
+            message="返回树根准备补种";return false;
+        }
+        if(seedPickup!=null){
+            if(Workshop.usable(m,id)>0||seedPickup.tick(m)){seedPickup.cancel(m);seedPickup=null;}
+            message="拾取对应树苗";return false;
+        }
+        if(Workshop.usable(m,id)<1){
+            if(++seedWait>120)throw new IllegalStateException("原木已入包，补种缺少 "+id);
+            if(seedWait%10==1)seedPickup=DropPickup.choose(m,m.level.getEntitiesOfClass(ItemEntity.class,new AABB(q).inflate(8),e->
+                e.isAlive()&&SurvivalHands.item(e.getItem()).equals(id)&&DropPickup.fits(m,e)&&!Atlas.forbidden(e.blockPosition())));
+            message="等待附近树苗掉落";return false;
+        }
         if(!m.level.getBlockState(q).isAir()||Atlas.forbidden(q))throw new IllegalStateException("树根处已被占用");
         if(!Combat.equip(m,id))return false;
         var hit=SurvivalHands.trace(m,q.below(),true);
-        if(hit==null)throw new IllegalStateException("原木已入包，请靠近树根补种 "+q.toShortString());
+        if(hit==null||m.player.getBoundingBox().intersects(new AABB(q))){
+            if(++plantMoves>3)throw new IllegalStateException("树根被遮挡，补种位置 "+q.toShortString());
+            var grid=new Navigator.Terrain(m.level);
+            for(var dir:net.minecraft.core.Direction.Plane.HORIZONTAL){
+                var v=q.relative(dir);if(!grid.stand(v)||v.equals(m.player.blockPosition()))continue;
+                plantWalk=new Navigator(v,0);return false;
+            }
+            throw new IllegalStateException("树根附近没有安全补种位置");
+        }
         replant=q;replantWait=0;SurvivalHands.use(m,hit);message="核实新树苗";return false;
     }
     private BlockPos approach;
@@ -75,6 +99,8 @@ final class Gather implements RunStep {
     public String status(){return message;}
     public boolean mining(){return digTicks>0;}
     public void cancel(Minecraft m){
+        if(plantWalk!=null)plantWalk.cancel(m);
+        if(seedPickup!=null)seedPickup.cancel(m);
         if(nav!=null)nav.cancel(m);
         if(pickup!=null)pickup.cancel(m);
         if(digTicks>0 && m.gameMode!=null)m.gameMode.stopDestroyBlock();
@@ -132,21 +158,43 @@ final class Gather implements RunStep {
         scanning=false;return null;
     }
     private boolean natural(Minecraft m,BlockPos q){
-        // Reject decorative posts without a nearby canopy. This is a heuristic.
-        for(int h=1;h<=8;h++){
-            var b=q.above(h);
-            if(Pilot.block(m,b).endsWith("_leaves"))return true;
-            if(!Pilot.block(m,b).endsWith("_log"))break;
-            for(var n:List.of(b.east(),b.west(),b.north(),b.south()))
-                if(Pilot.block(m,n).endsWith("_leaves"))return true;
+        if(confirmed.contains(q))return true;
+        String log=Pilot.block(m,q);
+        if(!log.startsWith("minecraft:")||Atlas.forbidden(q))return false;
+        var axis=net.minecraft.world.level.block.state.properties.BlockStateProperties.AXIS;
+        var base=q.immutable();
+        for(int i=0;i<16&&Pilot.block(m,base.below()).equals(log);i++)base=base.below();
+        var soil=m.level.getBlockState(base.below());
+        if(!soil.is(net.minecraft.tags.BlockTags.DIRT)&&!soil.is(net.minecraft.world.level.block.Blocks.MANGROVE_ROOTS))return false;
+        var column=new ArrayList<BlockPos>();var top=base;
+        for(int i=0;i<32&&Pilot.block(m,top).equals(log);i++,top=top.above()){
+            var state=m.level.getBlockState(top);
+            if(Atlas.forbidden(top)||state.hasProperty(axis)&&state.getValue(axis)!=net.minecraft.core.Direction.Axis.Y)return false;
+            for(var dir:net.minecraft.core.Direction.Plane.HORIZONTAL){
+                var neighbor=top.relative(dir);var b=m.level.getBlockState(neighbor);String type=Pilot.block(m,neighbor);
+                if(b.hasBlockEntity()||type.endsWith("_planks")||type.endsWith("_door")||type.endsWith("_stairs")||type.endsWith("_fence")||type.endsWith("_slab")||type.contains("lantern"))return false;
+            }
+            column.add(top.immutable());
         }
-        return false;
+        if(column.size()<2||!column.contains(q))return false;
+        int leaves=0;var persistent=net.minecraft.world.level.block.state.properties.BlockStateProperties.PERSISTENT;
+        for(var a:BlockPos.betweenClosed(top.offset(-1,-1,-1),top.offset(1,1,1))){
+            var state=m.level.getBlockState(a);
+            if(state.is(net.minecraft.tags.BlockTags.LEAVES)&&state.hasProperty(persistent)&&!state.getValue(persistent))leaves++;
+        }
+        if(leaves<3)return false;
+        confirmed.addAll(column);return true;
     }
     public boolean tick(Minecraft m){
         var p=m.player;
         if(origin==null)origin=p.blockPosition().immutable();
         int count=Workshop.count(m,"log");
-        if(count>=want){cancel(m);return plant(m);}
+        if(count>=want){
+            if(pickup!=null){pickup.cancel(m);pickup=null;}
+            if(nav!=null){nav.cancel(m);nav=null;}
+            if(digTicks>0){m.gameMode.stopDestroyBlock();digTicks=0;}
+            return plant(m);
+        }
         if(p.isCreative())throw new IllegalStateException("采木需要生存模式的方块掉落");
         if(p.getInventory().getFreeSlot()<0){
             boolean room=false;

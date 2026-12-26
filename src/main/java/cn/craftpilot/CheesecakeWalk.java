@@ -13,7 +13,7 @@ final class CheesecakeWalk {
     private final List<Runnable> restore=new ArrayList<>();
     private BlockPos last;
     private int idle,age;
-    private boolean started;
+    private boolean started,sprintOwner;
 
     CheesecakeWalk(BlockPos target,double radius) {
         bot=CheesecakeAPI.getProvider().getPrimaryCheesecake();
@@ -22,7 +22,7 @@ final class CheesecakeWalk {
 
     private <T> void override(Settings.Setting<T> setting,T value) {
         T old=setting.value;
-        restore.add(()->setting.value=old);
+        restore.add(()->{if(Objects.equals(setting.value,value))setting.value=old;});
         setting.value=value;
     }
 
@@ -48,7 +48,9 @@ final class CheesecakeWalk {
         override(s.allowParkourPlace,false);
         override(s.allowWaterBucketFall,false);
         override(s.maxFallHeightNoWater,2);
-        override(s.allowSprint,sprint);
+        boolean oldSprint=s.allowSprint.value;
+        restore.add(()->{if(s.allowSprint.value==sprintOwner)s.allowSprint.value=oldSprint;});
+        s.allowSprint.value=sprintOwner=sprint;
         override(s.sprintAscends,false);
         override(s.disconnectOnArrival,false);
         override(s.assumeWalkOnWater,false);
@@ -89,6 +91,7 @@ final class CheesecakeWalk {
         public boolean tick(net.minecraft.client.Minecraft m){
             if(++ticks>1800)throw new IllegalStateException("社区任务超时，已停止");
             var p=m.player;
+            if(Atlas.restricted())throw new IllegalStateException("已设置禁区或活动范围，外部跟随和农场路线已停用");
             if(session==null){
                 if(mode.equals("follow")){
                     target=m.level.getEntities(p,p.getBoundingBox().inflate(24),e->
@@ -133,7 +136,12 @@ final class CheesecakeWalk {
     }
 
     boolean running(BlockPos here,boolean sprint) {
-        CheesecakeAPI.getSettings().allowSprint.value=sprint;
+        var settings=CheesecakeAPI.getSettings();
+        if(settings.allowSprint.value!=sprintOwner||settings.allowBreak.value||settings.allowPlace.value||settings.allowParkour.value||
+            bot.getMineProcess().isActive()||bot.getBuilderProcess().isActive()||bot.getFollowProcess().isActive()||bot.getFarmProcess().isActive()
+            ||bot.getExploreProcess().isActive()||bot.getElytraProcess().isActive()||bot.getGetToBlockProcess().isActive())
+            throw new IllegalStateException("检测到外部寻路或设置变更，方舟停止接管");
+        settings.allowSprint.value=sprintOwner=sprint;
         var process=bot.getCustomGoalProcess();
         if(process.isActive() && process.getGoal()!=goal)
             throw new IllegalStateException("Cheesecake 已切换目标，方舟暂停");

@@ -30,7 +30,11 @@ final class Vitals {
         int reserve=Combat.returnMeals(m),available=Combat.availableFood(m);
         out.put("returnMeals",reserve);out.put("availableFood",available);
         if(reserve>0&&available<=reserve)out.put("foodAdvice","已到返程口粮线，建议先返回或补给。受伤、饥饿和紧急自救优先");
-        if(p.isOnFire())out.put("burning",true);
+        if(p.isOnFire()){out.put("burning",true);out.put("fireProtection",p.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE));}
+        if(p.getTicksFrozen()>0)out.put("frozenTicks",p.getTicksFrozen());
+        if(p.isUnderWater()||p.getAirSupply()<p.getMaxAirSupply())out.put("airTicks",p.getAirSupply());
+        if(Care.sick(m))out.put("milkAvailable",Workshop.usable(m,"milk_bucket")>0);
+        if(emergency(m))out.put("hazard","优先脱险，禁止采集、施工或以饮奶代替灭火");
         if(!p.getActiveEffects().isEmpty()){
             var effects=new TreeMap<String,Integer>();
             for(var eff:p.getActiveEffects())effects.put(BuiltInRegistries.MOB_EFFECT.getKey(eff.getEffect().value()).getPath(),eff.getDuration()/20);
@@ -38,6 +42,10 @@ final class Vitals {
         }
         if(p.getHealth()<12||p.getFoodData().getFoodLevel()<10)out.put("risk","暂停远行，补给或撤退");
         return out;
+    }
+    static boolean emergency(Minecraft m){
+        var p=m.player;
+        return p.isOnFire()||p.getTicksFrozen()>30||p.isUnderWater()&&p.getAirSupply()<100;
     }
     static int rank(Entity e){
         if(e instanceof Creeper c&&(c.getSwellDir()>0||c.isIgnited()))return -1000;

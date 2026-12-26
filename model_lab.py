@@ -1,7 +1,7 @@
 """Start a fresh model-only laboratory. No test outcome is inferred by this launcher."""
 from build import *
 from deps import smart_loader
-import uuid, time, json, getpass
+import uuid, time, json, getpass, hashlib, re, argparse
 base=pathlib.Path(os.environ.get("CRAFTPILOT_INSTANCE",r"D:\H\soft\pcl2\.minecraft\versions\26.2-CraftPilot-Smart"))
 assets=base.parent.parent/"assets"
 if not (assets/"indexes"/"32.json").is_file():raise SystemExit("未找到 26.2 游戏资源")
@@ -11,19 +11,35 @@ host=urlparse(conf["endpoint"])
 if host.scheme!="https" and host.hostname not in ("localhost","127.0.0.1","::1"):raise SystemExit("拒绝不安全的模型地址")
 print("仅使用保存的模型",conf["model"],"服务地址",conf["endpoint"])
 print("会新建独立测试存档，最多 32 次请求，可能计费。不会读取正式背包或运行旧版断言。")
-choice=input("输入 1 林地拾取，2 木炭照明，3 模拟请求中断，其他退出 > ").strip()
+cli=argparse.ArgumentParser()
+cli.add_argument("--scene",choices=["1","2","3"])
+cli.add_argument("--stored",action="store_true",help="只读取该地址及模型对应的 Windows 本机保管凭据")
+args=cli.parse_args()
+choice=args.scene or input("输入 1 林地拾取，2 木炭照明，3 模拟请求中断，其他退出 > ").strip()
 if choice not in ("1","2","3"):raise SystemExit()
 mode={"1":"lab-forest","2":"lab-light","3":"lab-fault"}[choice]
 work=cache/("pilot-sandbox-"+mode+"-"+str(time.time_ns()))
 work.mkdir();(work/"mods").mkdir();(work/"config").mkdir()
 prepare(True);smart_loader()
-mod=dest/"CraftPilot-0.7.0+26.2.jar"
+mod=dest/"CraftPilot-0.7.1+26.2.jar"
 shutil.copy2(mod,work/"mods");shutil.copy2(cheesecake(),work/"mods")
 build("tests/smoke","model-lab-build",work/"mods/check.jar","tests/resources",";"+str(mod))
 env=os.environ.copy()
 env.pop("CRAFTPILOT_API_KEY",None)
 if host.hostname not in ("localhost","127.0.0.1","::1"):
- key=getpass.getpass("本次实验专用 Key（不显示，不写入配置）> ").strip()
+ if args.stored:
+  if host.username or host.password or host.query or host.fragment:raise SystemExit("请先核对保存的模型地址")
+  ident=uuid.UUID(bytes=hashlib.md5((conf["endpoint"]+"|"+conf["model"]).encode("utf8")).digest(),version=3)
+  cred=base/"CraftPilotMemory"/"credentials"/(str(ident)+".dat")
+  if not cred.is_file() or cred.stat().st_size>24000:raise SystemExit("此服务和模型尚未保管凭据")
+  encoded=cred.read_text("ascii").strip()
+  if not re.fullmatch("[a-fA-F0-9]{64,24000}",encoded):raise SystemExit("无效的凭据文件")
+  exe=pathlib.Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
+  ps="$ErrorActionPreference='Stop';$s=ConvertTo-SecureString -String ([Console]::ReadLine());$c=[Net.NetworkCredential]::new('local',$s);[Console]::Write($c.Password)"
+  proc=subprocess.run([str(exe),"-NoProfile","-NonInteractive","-WindowStyle","Hidden","-Command",ps],input=encoded.encode("ascii"),capture_output=True,timeout=10)
+  if proc.returncode or not re.fullmatch(b"[!-~]{1,4096}",proc.stdout):raise SystemExit("无法读取此模型保管的密钥")
+  key=proc.stdout.decode("ascii")
+ else:key=getpass.getpass("本次实验专用 Key（不显示，不写入配置）> ").strip()
  if not key:raise SystemExit("已取消")
  conf["keyEnv"]="CRAFTPILOT_API_KEY";env["CRAFTPILOT_API_KEY"]=key
 (work/"config"/"craftpilot.json").write_text(json.dumps({k:conf[k] for k in ("model","endpoint","keyEnv","maxSteps","compatible") if k in conf}),encoding="utf8")

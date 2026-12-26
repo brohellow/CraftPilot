@@ -13,18 +13,42 @@ import static net.minecraft.world.level.block.state.properties.BlockStatePropert
 import static net.minecraft.world.level.block.Blocks.*;
 
 final class Machines extends Screen {
-    static final String[] NAMES={"拨杆照明","踏板自动门","延时灯","物品输送","双炉组","竹子收获单元","室内工作区","石砖步道","收集观察区","单通道过滤仓"};
-    static final String[] HELP={"操作拨杆，观察末端红石灯","踩压力板，单扇铁门开启","按石按钮，两级中继器延时","上桶投料，下桶收货","顶桶原料，侧桶燃料，底桶成品","观察者检测第三节，活塞收割，前排漏斗收集","留出正面通道，侧置光源和储物桶","在平坦地面铺设两格宽步道","带照明的护栏与物品收集口，不生成生物","先在过滤漏斗放41个目标与4格各1个占位品，再试投"};
+    static final String[] NAMES={"拨杆照明","踏板自动门","延时灯","物品输送","双炉组","竹子收获单元","室内工作区","石砖步道","收集观察区","单通道过滤仓","暗室与经验收集口"};
+    static final String[] HELP={"操作拨杆，观察末端红石灯","踩压力板，单扇铁门开启","按石按钮，两级中继器延时","上桶投料，下桶收货","顶桶原料，侧桶燃料，底桶成品","观察者检测第三节，活塞收割，前排漏斗收集","留出正面通道，侧置光源和储物桶","在平坦地面铺设两格宽步道","带照明的护栏与物品收集口，不生成生物","先在过滤漏斗放41个目标与4格各1个占位品，再试投","仅独立沙盒 · 退至 24 格外等待自然生成，手动击杀"};
     record Part(int x,int y,int z,BlockState state){}
     final List<Part> parts=new ArrayList<>();int kind,rotate;BlockPos origin;Direction face;
-    String note="";Button build;int blocked;boolean armed;
+    String note="",bounds="",detail="";Button build;int blocked,fill,cut,protectedCount;boolean armed;
+    final Map<String,Integer> bill=new TreeMap<>();
+    final Set<BlockPos> conflicts=new HashSet<>();
+    boolean sandbox(){return Boolean.getBoolean("pilot.sandbox")&&minecraft.gameDirectory.getName().startsWith("pilot-sandbox-");}
+    boolean room(BlockPos base){
+        var w=minecraft.level;var grid=new Navigator.Terrain(w);
+        for(int x=-1;x<=1;x++)for(int z=-1;z<=2;z++){
+            var q=base.relative(face,z).relative(face.getClockWise(),x);
+            if(!grid.stand(q)||!w.getBlockState(q).isAir()||!w.getBlockState(q.above()).isAir()||Atlas.forbidden(q)
+                ||!w.getEntities(minecraft.player,new net.minecraft.world.phys.AABB(q).expandTowards(0,1,0),e->e.isAlive()).isEmpty())return false;
+            for(var d:Direction.Plane.HORIZONTAL){
+                var block=w.getBlockState(q.relative(d)).getBlock();
+                if(block instanceof DoorBlock||block instanceof TrapDoorBlock||block instanceof FenceGateBlock)return false;
+            }
+        }
+        return true;
+    }
+    boolean findRoom(){
+        var here=minecraft.player.blockPosition();
+        for(int ahead=2;ahead<=7;ahead++)for(int side:new int[]{0,1,-1,2,-2,3,-3}){
+            var candidate=here.relative(minecraft.player.getDirection(),ahead).relative(face.getClockWise(),side);
+            if(room(candidate)){origin=candidate;return true;}
+        }
+        return false;
+    }
     Machines(){super(Component.literal("设施预览"));}
     BlockPos at(Part p){return origin.relative(face.getClockWise(),p.x).relative(face,p.z).above(p.y);}
     void add(int x,int y,int z,Block b){add(x,y,z,b.defaultBlockState());}
     void add(int x,int y,int z,BlockState b){parts.add(new Part(x,y,z,b));}
     void hopper(int x,int y,int z,Direction d){add(x,y,z,HOPPER.defaultBlockState().setValue(HopperBlock.FACING,d));}
     void design(){
-        parts.clear();face=minecraft.player.getDirection();for(int i=0;i<rotate;i++)face=face.getClockWise();
+        parts.clear();bill.clear();conflicts.clear();blocked=fill=cut=protectedCount=0;face=minecraft.player.getDirection();for(int i=0;i<rotate;i++)face=face.getClockWise();
         origin=minecraft.player.blockPosition().relative(minecraft.player.getDirection(),6);
         var left=face.getCounterClockWise();
         switch(kind){
@@ -52,8 +76,35 @@ final class Machines extends Screen {
                 for(int x:new int[]{-1,1})for(int z=0;z<=1;z++)for(int y=0;y<=3;y++)add(x,y,z,GLASS);
                 for(int y=0;y<=3;y++)add(0,y,-1,GLASS);
             }
-            case 6->{add(-1,0,0,CRAFTING_TABLE);add(1,0,0,BARREL);add(-1,0,1,FURNACE);add(1,0,1,STONE_BRICKS);add(1,1,1,LANTERN);}
-            case 7->{for(int i=0;i<12;i++)for(int x=-1;x<=0;x++)add(x,0,i,STONE_BRICKS);}
+            case 6->{if(!findRoom())blocked++;add(-1,0,0,CRAFTING_TABLE);add(1,0,0,BARREL);add(-1,0,1,FURNACE);add(1,0,1,STONE_BRICKS);add(1,1,1,LANTERN);}
+            case 7->{
+                var w=minecraft.level;
+                for(int z=0;z<12;z++)for(int x=-1;x<=0;x++){
+                    var v=origin.relative(face,z).relative(face.getClockWise(),x);
+                    int depth=0;
+                    while(depth<4&&w.isLoaded(v.below(depth+1))&&w.getBlockState(v.below(depth+1)).isAir())depth++;
+                    if(!w.getBlockState(v.below(depth+1)).isFaceSturdy(w,v.below(depth+1),Direction.UP))blocked++;
+                    for(int d=depth;d>0;d--){add(x,-d,z,COBBLESTONE);fill++;}
+                    for(int h=0;h<3;h++)if(!w.getBlockState(v.above(h)).isAir()){
+                        cut++;conflicts.add(v);if(h>0)blocked++;
+                    }
+                    add(x,0,z,STONE_BRICKS);
+                }
+            }
+            case 10->{
+                if(!sandbox())blocked++;
+                for(int x=0;x<=1;x++){add(x,0,0,BARREL);hopper(x,1,0,Direction.DOWN);}
+                for(int z=1;z<=8;z++)for(int x=-3;x<=4;x++){
+                    boolean wall=x==-3||x==4||z==8;
+                    add(x,0,z,STONE_BRICKS);add(x,1,z,STONE_BRICKS);add(x,4,z,STONE_BRICKS);
+                    if(wall){add(x,2,z,STONE_BRICKS);add(x,3,z,STONE_BRICKS);}
+                }
+                for(int x=-3;x<=4;x++){
+                    if(x!=0&&x!=1){add(x,0,0,STONE_BRICKS);add(x,1,0,STONE_BRICKS);add(x,2,0,STONE_BRICKS);}
+                    else add(x,2,0,STONE_SLAB.defaultBlockState().setValue(SlabBlock.TYPE,SlabType.TOP));
+                    add(x,3,0,STONE_BRICKS);add(x,4,0,STONE_BRICKS);
+                }
+            }
             case 9->{
                 add(0,0,0,STONE_BRICKS);add(0,1,0,BARREL);hopper(0,2,0,Direction.DOWN);hopper(0,3,0,left);
                 hopper(0,4,0,left);add(-1,4,0,BARREL);add(0,5,0,BARREL);
@@ -67,24 +118,50 @@ final class Machines extends Screen {
             }
             case 8->{add(0,0,0,BARREL);hopper(0,1,0,Direction.DOWN);for(int x:new int[]{-1,1}){add(x,0,0,STONE_BRICKS);add(x,1,0,GLASS);add(x,2,0,SEA_LANTERN);}}
         }
-        parts.sort(Comparator.comparingInt(Part::y));blocked=0;
+        parts.sort(Comparator.comparingInt(Part::y).thenComparingInt(p->p.state.is(REDSTONE_WALL_TORCH)?1:0));
+        int firstY=Integer.MAX_VALUE,lastY=Integer.MIN_VALUE,minX=Integer.MAX_VALUE,minZ=Integer.MAX_VALUE,maxX=Integer.MIN_VALUE,maxZ=Integer.MIN_VALUE;
+        Set<BlockPos> bases=new HashSet<>();
+        for(var p:parts)bases.add(at(p));
+        for(var p:parts){
+            firstY=Math.min(firstY,p.y);lastY=Math.max(lastY,p.y);
+            minX=Math.min(minX,p.x);maxX=Math.max(maxX,p.x);minZ=Math.min(minZ,p.z);maxZ=Math.max(maxZ,p.z);
+            if(!p.state.is(IRON_DOOR)||p.y!=1){
+                String id=p.state.is(BAMBOO_SAPLING)?"bamboo":net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(p.state.getBlock().asItem()).getPath();
+                if(p.state.is(REDSTONE_WIRE))id="redstone";
+                if(p.state.is(REDSTONE_WALL_TORCH))id="redstone_torch";
+                bill.merge(id,1,Integer::sum);
+            }
+        }
+        bounds=(maxX-minX+1)+"×"+(maxZ-minZ+1)+"×"+(lastY-firstY+1);
+        detail=kind==7?"填 "+fill+" · 需挖 "+cut+" · 占位不自动开挖":"悬停看元件与坐标 · 仅空地放置 · J 中断";
         for(var p:parts){
             var q=at(p);var level=minecraft.level;
-            if(!level.isInWorldBounds(q)||!level.isLoaded(q)||!level.getWorldBorder().isWithinBounds(q)||Atlas.forbidden(q)||!level.getBlockState(q).isAir()
-              ||p.y==0&&!level.getBlockState(q.below()).isFaceSturdy(level,q.below(),Direction.UP))blocked++;
+            boolean forbidden=Atlas.forbidden(q);if(forbidden)protectedCount++;
+            if(!level.isInWorldBounds(q)||!level.isLoaded(q)||!level.getWorldBorder().isWithinBounds(q)||forbidden||!level.getBlockState(q).isAir()
+              ||p.y<=0&&!bases.contains(q.below())&&!level.getBlockState(q.below()).isFaceSturdy(level,q.below(),Direction.UP)
+              ||!level.getEntities((net.minecraft.world.entity.Entity)null,new net.minecraft.world.phys.AABB(q),e->e.isAlive()).isEmpty()){conflicts.add(q);blocked++;}
         }
-        note="基点 "+origin.toShortString()+" · "+face.getName()+" · "+parts.size()+" 块 · 冲突 "+blocked;
+        note=bounds+"  "+face.getName()+" · 基点 "+origin.toShortString()+" · 冲突 "+blocked+" · 保护 "+protectedCount;
+        if(kind==10&&!sandbox())note="仅允许在独立沙盒预览并试建，不在正式世界建造";
+        if(kind==6&&blocked>0)note="未找到不挡门、可通行的 3×4 室内空地";
     }
     void btn(int dx,int w,String name,Runnable task){addRenderableWidget(Button.builder(Component.literal(name),b->task.run()).bounds(width/2-144+dx,height/2+78,w,20).build());}
     protected void init(){
         Atlas.load(minecraft);design();armed=false;
+        addRenderableWidget(Button.builder(Component.literal("电路检查"),b->minecraft.gui.setScreen(new CircuitPanel(this))).bounds(width/2-144,height/2-105,60,18).build());
+        var materials=addRenderableWidget(Button.builder(Component.literal("复制用料"),b->{
+            minecraft.keyboardHandler.setClipboard(Journal.JSON.toJson(bill));note="已复制建材清单 · "+bill.size()+" 种材料";
+        }).bounds(width/2+84,height/2-105,60,18).build());
+        materials.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(bill.toString())));
         btn(0,45,"返回",this::onClose);btn(48,47,"上一项",()->{kind=Math.floorMod(kind-1,NAMES.length);rebuildWidgets();});
         btn(98,47,"下一项",()->{kind=(kind+1)%NAMES.length;rebuildWidgets();});
         btn(148,42,"旋转",()->{rotate=(rotate+1)%4;rebuildWidgets();});
         build=addRenderableWidget(Button.builder(Component.literal("创造施工"),b->{
             if(!armed){armed=true;b.setMessage(Component.literal("确认放置"));return;}
             if(blocked>0||!minecraft.player.isCreative()||!Sense.solo(minecraft))return;
-            var order=new Assembly(parts.stream().map(p->new Cell(at(p),p.state)).toList());
+            if(kind==10&&!sandbox()||kind==6&&!room(origin))return;
+            var unit=new FacilityCheck.Unit(kind,origin.getX(),origin.getY(),origin.getZ(),face.get2DDataValue());
+            var order=new Assembly(parts.stream().map(p->new Cell(at(p),p.state)).toList(),unit);
             var job=new Mission(minecraft,"设施 "+NAMES[kind]);job.direct(order);onCloseGame();Pilot.job=job;
         }).bounds(width/2+49,height/2+78,95,20).build());build.active=blocked==0&&minecraft.player.isCreative()&&Sense.solo(minecraft);
     }
@@ -93,21 +170,25 @@ final class Machines extends Screen {
     public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float t){
         super.extractRenderState(g,mx,my,t);int x=width/2,y=height/2;
         g.centeredText(font,"设施  "+(kind+1)+"/"+NAMES.length+"  ·  "+NAMES[kind],x,y-100,0xff82efca);
-        g.centeredText(font,HELP[kind],x,y-83,0xffeff5f0);
+        g.centeredText(font,font.plainSubstrByWidth(HELP[kind],288),x,y-83,0xffeff5f0);
         g.fill(x-144,y-67,x+144,y+40,0xcc101f24);
         for(var p:parts){
-            var q=at(p).subtract(origin);int scale=kind==7?6:kind==9?10:13;
+            var q=at(p).subtract(origin);int scale=kind==7?6:kind==9?10:kind==10?8:13;
             int u=x+q.getX()*scale-q.getZ()*scale/2,v=y+7+q.getZ()*scale/3-p.y*scale;
             int color=p.state.is(HOPPER)?0xff83a9ba:p.state.is(BARREL)?0xffeec07f:p.state.is(REDSTONE_WIRE)?0xffef5350:p.state.is(GLASS)?0xff83e0e9:0xff999e9a;
+            if(conflicts.contains(at(p)))color=0xffef493d;
+            else if(p.state.is(LEVER)||p.state.is(STONE_BUTTON)||p.state.is(STONE_PRESSURE_PLATE))color=0xff83efbf;
+            else if(p.state.is(REDSTONE_LAMP)||p.state.is(IRON_DOOR))color=0xffffc147;
             g.fill(u,v,u+scale-1,v+scale-1,color);
-            if(mx>=u&&mx<u+scale&&my>=v&&my<v+scale)g.setTooltipForNextFrame(p.state.getBlock().getName(),mx,my);
+            if(mx>=u&&mx<u+scale&&my>=v&&my<v+scale)g.setTooltipForNextFrame(Component.literal(p.state.getBlock().getName().getString()+" · "+at(p).toShortString()),mx,my);
         }
-        g.centeredText(font,note,x,y+47,0xfface8f5);g.centeredText(font,"仅在空地放置 · 不清场 · J 中断",x,y+61,0xffffcf8e);
+        g.centeredText(font,font.plainSubstrByWidth(note,288),x,y+47,0xfface8f5);g.centeredText(font,font.plainSubstrByWidth(detail,288),x,y+61,0xffffcf8e);
     }
     record Cell(BlockPos pos,BlockState state){}
     static final class Assembly implements RunStep {
         final List<Cell> cells;volatile boolean stopped;int cursor;java.util.concurrent.CompletableFuture<String> future;
-        Assembly(List<Cell> list){cells=list;}
+        final FacilityCheck.Unit unit;
+        Assembly(List<Cell> list,FacilityCheck.Unit unit){cells=list;this.unit=unit;}
         public String status(){return "设施施工 "+cursor+"/"+cells.size();}
         public void cancel(Minecraft m){stopped=true;}
         public boolean tick(Minecraft m){
@@ -117,9 +198,13 @@ final class Machines extends Screen {
                 String result=future.join();if(!result.isEmpty())throw new IllegalStateException(result);
                 cursor++;future=null;
             }
-            if(cursor==cells.size())return true;
+            if(cursor==cells.size()){
+                if(Set.of(3,4,5,8,9,10).contains(unit.kind()))Journal.save(FacilityCheck.path(Journal.world(m)),unit);
+                return true;
+            }
             var server=m.getSingleplayerServer();var dim=m.level.dimension();var user=m.player.getUUID();
             int index=cursor;var c=cells.get(index);
+            if(Atlas.forbidden(c.pos))throw new IllegalStateException("设施位置已被保护");
             future=server.submit(()->{
                 var w=server.getLevel(dim);var p=server.getPlayerList().getPlayer(user);
                 if(stopped||server.isPublished()||w==null||p==null||!p.isCreative()||p.level()!=w)return "环境变化";
@@ -127,8 +212,10 @@ final class Machines extends Screen {
                 if(!w.isLoaded(q)||!w.getWorldBorder().isWithinBounds(q)||!w.getBlockState(q).isAir()||
                     !w.getEntities((net.minecraft.world.entity.Entity)null,new net.minecraft.world.phys.AABB(q),e->e.isAlive()).isEmpty())return "设施位置被占用";
                 if(!c.state.canSurvive(w,q))return "元件缺少支撑";
+                if(stopped)return "已中止施工";
                 if(!w.setBlock(q,c.state,2))return "未能放置";
                 if(index==cells.size()-1)for(var part:cells){
+                    if(stopped)return "已中止施工";
                     var now=w.getBlockState(part.pos);
                     if(!now.is(part.state.getBlock()))return "元件状态变化，请检查支撑";
                     var next=Block.updateFromNeighbourShapes(now,w,part.pos);

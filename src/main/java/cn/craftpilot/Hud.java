@@ -5,7 +5,8 @@ import net.minecraft.util.Mth;
 public final class Hud {
     public static void draw(GuiGraphicsExtractor g){
         var m=Minecraft.getInstance();
-        if(!Pilot.active()||m.player==null||m.level==null||m.gui.screen()!=null||!Control.cfg.labels)return;
+        if(!Pilot.active()||m.player==null||m.level==null||m.gui.screen()!=null)return;
+        if(Control.cfg.labels){
         int right=Math.min(285,g.guiWidth()-12);
         String text=Pilot.job!=null?Pilot.job.hud():Pilot.run!=null?Pilot.run.hud():Pilot.status;
         g.fill(4,4,right+4,23,0xc5122026);g.text(m.font,"J 急停",8,8,0xffffd38c);
@@ -19,8 +20,27 @@ public final class Hud {
             var f=Pilot.pending();
             g.text(m.font,m.font.plainSubstrByWidth(f==null?"当前没有等待中的模型请求":ModelTransport.status(f),right-10),8,37,0xffaee7f8);
         }
-        if(!Control.cfg.route||System.currentTimeMillis()-Navigator.updated>450)return;
-        var p=m.player;int x=g.guiWidth()-40,y=64;double yaw=Math.toRadians(p.getYRot());
+        }
+        if(!Control.cfg.route||System.currentTimeMillis()-Navigator.updated>350||Navigator.preview.isEmpty())return;
+        var camera=m.gameRenderer.mainCamera();
+        var matrix=camera.getViewRotationProjectionMatrix(new org.joml.Matrix4f());
+        var eye=camera.position();
+        var vector=new org.joml.Vector4f();
+        int midX=g.guiWidth()/2,midY=g.guiHeight()/2;
+        int i=0;
+        for(var q:Navigator.preview){
+            if(++i>16)break;
+            vector.set((float)(q.getX()+.5-eye.x),(float)(q.getY()+.13-eye.y),(float)(q.getZ()+.5-eye.z),1);
+            matrix.transform(vector);
+            if(!(vector.w>.3f)||Math.abs(vector.x)>=vector.w||Math.abs(vector.y)>=vector.w)continue;
+            int u=midX+Math.round(midX*vector.x/vector.w),v=midY-Math.round(midY*vector.y/vector.w);
+            if(v<28||v>g.guiHeight()-38||Math.abs(u-midX)<11&&Math.abs(v-midY)<11)continue;
+            int size=i<4?2:1;
+            g.fill(u-size-1,v-size-1,u+size+1,v+size+1,0x8f102d31);
+            g.fill(u-size,v-size,u+size,v+size,i<4?0xfff5d37a:0xd569f7ca);
+        }
+        var p=m.player;int x=g.guiWidth()-40,y=90;double yaw=Math.toRadians(p.getYRot());
+        if(g.guiWidth()<290||g.guiHeight()<180)return;
         g.fill(x-30,y-30,x+30,y+30,0x99132128);
         for(var q:Navigator.preview){
             double dx=q.getX()+.5-p.getX(),dz=q.getZ()+.5-p.getZ();

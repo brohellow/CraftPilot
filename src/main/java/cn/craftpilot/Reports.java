@@ -23,10 +23,13 @@ final class Reports {
     static String str(JsonObject r,String key){return r.has(key)?r.get(key).getAsString():"未知";}
     static long num(JsonObject r,String key){return r.has(key)?r.get(key).getAsLong():-1;}
     static class Group{
-        int n,ok,fail,miss,unknown;long total,headers,first,bytes,firstN,nodes,stuck,calls,tries,got;
+        int n,ok,fail,miss,unknown,retries,length,broken,empty;long sent,cap,generated;long total,headers,first,bytes,firstN,nodes,stuck,calls,tries,got;
         void add(JsonObject r,boolean latency){
             n++;
             if(latency){
+                if(num(r,"attempt")>0)retries++;
+                switch(str(r,"error")){case "length"->length++;case "short","io","stream_error"->broken++;case "empty"->empty++;}
+                sent+=Math.max(0,num(r,"requestBytes"));generated+=Math.max(0,num(r,"outputTokens"));
                 if(!"完成".equals(str(r,"status"))){fail++;return;}
                 ok++;headers+=num(r,"headersMs");total+=num(r,"totalMs");bytes+=num(r,"requestBytes");
                 if(num(r,"firstTextMs")>=0){first+=num(r,"firstTextMs");firstN++;}
@@ -60,6 +63,29 @@ final class Reports {
             return List.of("近期未找到异常事件");
         });
     }
+    static CompletableFuture<List<String>> recentCalls(){
+        return CompletableFuture.supplyAsync(()->{
+            var path=dir.resolve("latency.jsonl");var lines=new ArrayList<String>();
+            try(var file=new java.io.RandomAccessFile(path.toFile(),"r")){
+                long size=file.length();file.seek(Math.max(0,size-65536));
+                byte[] buffer=new byte[(int)Math.min(size,65536)];file.readFully(buffer);
+                var rec=new String(buffer,java.nio.charset.StandardCharsets.UTF_8).split("\n");
+                for(int i=rec.length-1;i>=0&&lines.size()<90;i--)try{
+                    var r=JsonParser.parseString(rec[i]).getAsJsonObject();
+                    String error=switch(str(r,"error")){
+                        case "length"->"输出达到上限";case "short"->"流提前结束";case "empty"->"无正文";case "invalid_json"->"格式不完整";
+                        case "io"->"网络中断";case "timeout"->"超时";case "filter"->"上游拦截";case "unsupported"->"结束状态不支持";
+                        case "cancel"->"用户取消";case "","未知"->str(r,"status");default->str(r,"error");
+                    };
+                    String time=java.time.Instant.parse(str(r,"time")).atZone(java.time.ZoneId.systemDefault()).toLocalTime().withNano(0).toString();
+                    lines.add(time+" · "+str(r,"kind")+" · "+error+" · "+str(r,"model"));
+                    lines.add("  HTTP "+num(r,"http")+" · "+num(r,"totalMs")+" ms · "+(num(r,"attempt")>0?"重试 "+num(r,"attempt"):"首次")+" · "+(r.get("stream").getAsBoolean()?"流式":"完整返回"));
+                    lines.add("  上限 "+(num(r,"maxTokens")<=0?"未指定":num(r,"maxTokens"))+" · 推理字符 "+(num(r,"reasonChars")<0?"—":num(r,"reasonChars"))+" · 正文 "+num(r,"outputChars"));
+                }catch(Exception ignored){}
+            }catch(Exception ignored){}
+            return lines.isEmpty()?List.of("暂无请求记录"):List.copyOf(lines);
+        });
+    }
     static CompletableFuture<List<String>> read(boolean latency){
         return CompletableFuture.supplyAsync(()->{
             var groups=new TreeMap<String,Group>();var out=new ArrayList<String>();
@@ -68,7 +94,7 @@ final class Reports {
             try(var lines=Files.lines(path)){
                 lines.forEach(line->{try{
                     var r=JsonParser.parseString(line).getAsJsonObject();
-                    String key=latency?str(r,"kind")+" · "+str(r,"model"):str(r,"case")+" "+str(r,"scene").substring(0,8)+" · "+str(r,"version")+" · "+str(r,"model");
+                    String key=latency?str(r,"kind")+" · "+str(r,"model")+" · "+str(r,"version"):str(r,"case")+" "+str(r,"scene").substring(0,8)+" · "+str(r,"version")+" · "+str(r,"model");
                     groups.computeIfAbsent(key,k->new Group()).add(r,latency);
                 }catch(RuntimeException ignored){}});
             }catch(Exception ex){return List.of("记录暂不可读");}
@@ -77,7 +103,9 @@ final class Reports {
                 if(latency){
                     long den=Math.max(1,g.ok);
                     out.add(g.ok==0?"无完成样本":"平均响应头 "+g.headers/den+" · 首字 "+(g.firstN==0?"无":g.first/g.firstN)+" · 总计 "+g.total/den+" ms");
-                    out.add("未完成 "+g.fail+" · 平均发送 "+g.bytes/den+" B · 首字样本 "+g.firstN);
+                    out.add("未完成 "+g.fail+" · 平均发送 "+g.sent/g.n+" B · 首字样本 "+g.firstN);
+                    out.add("超限 "+g.length+" · 断流 "+g.broken+" · 空正文 "+g.empty+" · 重试 "+g.retries);
+                    out.add("共发送 "+g.sent+" B · 已报告输出 "+g.generated+" token");
                 }else{
                     out.add("通过 "+g.ok+" 未过 "+g.fail+" 证据不足 "+g.miss+" 无判定 "+g.unknown);
                     out.add("均耗"+g.total/g.n+"ms 请求"+g.calls+" 卡住"+g.stuck+" 节点"+g.nodes+" 入包"+g.got+"/"+g.tries);

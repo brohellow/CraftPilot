@@ -18,6 +18,9 @@ public record Design(String title, List<Cell> cells) {
     }
 
     private static final Set<String> MATERIALS=Set.of(
+        "stone","dirt","granite","diorite","andesite","deepslate","cobbled_deepslate","blackstone","basalt","polished_basalt","polished_blackstone","polished_granite","polished_diorite",
+        "birch_planks","mangrove_planks","acacia_planks","cherry_planks","jungle_planks","pale_oak_planks","bamboo_planks","warped_planks","crimson_planks",
+        "oak_log","spruce_log","dark_oak_log","jungle_log","birch_log","acacia_log","mangrove_log","cherry_log","pale_oak_log",
         "red_concrete","yellow_concrete","white_concrete","black_concrete","blue_concrete","cyan_concrete",
         "orange_concrete","light_blue_concrete","red_terracotta","terracotta","sandstone","stone_bricks",
         "cobblestone","deepslate_tiles","quartz_block","gold_block","dark_oak_planks","oak_planks",
@@ -79,6 +82,7 @@ public record Design(String title, List<Cell> cells) {
         require(raw!=null && raw.length()<=32768,"蓝图文本过长或为空");
         try{
             var root=JSON.fromJson(raw.strip().replaceFirst("^\\x60{3}(?:json)?\\s*","").replaceFirst("\\s*\\x60{3}$",""),JsonObject.class);
+            if(root!=null&&root.has("cells"))return BlueprintImport.readCells(root);
             require(root!=null && root.has("parts") && root.get("parts").isJsonArray(),"蓝图缺少 parts");
             String title=str(root,"title","未命名建筑").replaceAll("[\\p{Cc}\\p{Cf}§]","");
             require(!title.isBlank() && title.length()<=64,"建筑名称不合法");

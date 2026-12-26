@@ -11,7 +11,16 @@ final class Atlas {
     static class Data {
         TreeMap<String,Point> places=new TreeMap<>();
         List<Point> trail=new ArrayList<>();
+        Integer radius=0;Point origin;
+        LinkedHashMap<String,Point> visited=new LinkedHashMap<>();
         Map<String,Map<String,Integer>> stock=new TreeMap<>();
+    }
+    private static final Set<Long> hazards=new HashSet<>();
+    private static final List<BlockPos> zones=new ArrayList<>();
+    private static int cursor;
+    private static void index(){
+        hazards.clear();zones.clear();
+        data.places.forEach((k,v)->{if(k.startsWith("危险"))hazards.add(v.pos().asLong());if(k.startsWith("禁区"))zones.add(v.pos());});
     }
     static String world="";
     static Data data=new Data();
@@ -22,24 +31,35 @@ final class Atlas {
             world=id;data=new Data();
             try{if(Files.exists(file()))data=Objects.requireNonNull(Journal.JSON.fromJson(Files.readString(file()),Data.class));}
             catch(Exception e){world="";throw new IllegalStateException("地点记录损坏，已停止写入");}
+            index();cursor=0;Cartography.enter(m);
         }
         return data;
     }
-    static void save(){Journal.save(file(),data);}
+    static void save(){index();Journal.save(file(),data);}
+    static boolean outside(BlockPos p){
+        if(data.origin==null||data.radius==null||data.radius<=0)return false;
+        long dx=(long)p.getX()-data.origin.x,dz=(long)p.getZ()-data.origin.z;
+        return dx*dx+dz*dz>(long)data.radius*data.radius;
+    }
+    static void fence(Minecraft m,int radius){
+        var a=load(m);a.radius=radius;a.origin=radius==0?null:point(m.player.blockPosition(),"");save();
+    }
     static Point point(BlockPos q,String id){return new Point(q.getX(),q.getY(),q.getZ(),id,System.currentTimeMillis());}
     static void mark(Minecraft m,String name,BlockPos q,boolean check){
         if(!name.matches("[一-龥a-zA-Z0-9_·-]{1,48}"))throw new IllegalStateException("地点名称应为 1 至 24 个字");
-        load(m).places.put(name,point(q,check?Pilot.block(m,q):""));save();
+        var a=load(m);if(a.places.size()>=1024&&!a.places.containsKey(name))throw new IllegalStateException("路标已满，请先清理旧标记");
+        var old=a.places.put(name,point(q,check?Pilot.block(m,q):""));
+        if(old!=null&&!old.pos().equals(q))a.stock.remove(name);
+        if(check||name.startsWith("危险")||name.startsWith("禁区"))Cartography.remove(m,name);
+        else Cartography.note(m,name,q);save();
     }
-    static void forget(Minecraft m,String name){load(m).places.remove(name);data.stock.remove(name);save();}
+    static void forget(Minecraft m,String name){load(m).places.remove(name);data.stock.remove(name);Cartography.remove(m,name);save();}
     static boolean forbidden(BlockPos q){
-        for(var e:data.places.entrySet()){
-            if(e.getKey().startsWith("禁区")&&e.getValue().pos().distSqr(q)<=16)return true;
-            if(e.getKey().startsWith("危险")&&e.getValue().pos().equals(q))return true;
-        }
+        if(outside(q)||hazards.contains(q.asLong()))return true;
+        for(var p:zones)if(p.distSqr(q)<=16)return true;
         return false;
     }
-    static boolean restricted(){return data.places.keySet().stream().anyMatch(k->k.startsWith("禁区"));}
+    static boolean restricted(){return !zones.isEmpty()||data.origin!=null&&data.radius!=null&&data.radius>0;}
     static int tick,warning;
     static void dangers(Minecraft m){
         if(m.player==null||m.level==null||!Sense.solo(m)||++warning%30!=0)return;
@@ -60,7 +80,20 @@ final class Atlas {
     static void observe(Minecraft m){
         if(++tick%40!=0||!Sense.solo(m)||m.level==null||m.player==null||!m.player.onGround())return;
         var here=m.player.blockPosition();var a=load(m);boolean changed=false;
-        if(a.places.entrySet().removeIf(e->!e.getValue().block.isEmpty()&&m.level.isLoaded(e.getValue().pos())&&!Pilot.block(m,e.getValue().pos()).equals(e.getValue().block)))changed=true;
+        var keys=new ArrayList<>(a.places.keySet());
+        for(int i=0;i<Math.min(24,keys.size());i++){
+            if(cursor>=keys.size())cursor=0;
+            String name=keys.get(cursor++);var v=a.places.get(name);
+            if(v!=null&&!v.block.isEmpty()&&m.level.isLoaded(v.pos())&&!Pilot.block(m,v.pos()).equals(v.block)){
+                a.places.remove(name);a.stock.remove(name);changed=true;
+            }
+        }
+        String cell=Math.floorDiv(here.getX(),8)+"_"+Math.floorDiv(here.getY(),8)+"_"+Math.floorDiv(here.getZ(),8);
+        if(!a.visited.containsKey(cell)){
+            a.visited.put(cell,point(here,m.level.canSeeSky(here)?"地表":"地下"));
+            while(a.visited.size()>2048)a.visited.remove(a.visited.keySet().iterator().next());
+            changed=true;
+        }
         if(!Combat.threat(m)&&new Navigator.Terrain(m.level).stand(here)&&(a.trail.isEmpty()||a.trail.getLast().pos().distSqr(here)>64)){
             a.trail.add(point(here,""));if(a.trail.size()>120)a.trail.removeFirst();changed=true;
         }
@@ -68,6 +101,8 @@ final class Atlas {
             var q=h.getBlockPos();String id=Pilot.block(m,q);
             String key=id.endsWith("_log")?"林地":id.endsWith("_ore")?"矿石":id.endsWith("crafting_table")?"工作台":id.endsWith("_bed")?"床":
                 id.endsWith("furnace")?"熔炉":id.endsWith("nether_portal")?"传送门":id.endsWith("lava")?"危险":null;
+            if(id.endsWith(":farmland"))key="农田";
+            if(id.endsWith(":water"))key="水源";
             if(key!=null&&!q.equals(a.places.containsKey(key)?a.places.get(key).pos():null)){a.places.put(key,point(q,id));changed=true;}
         }
         if(changed)save();

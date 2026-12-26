@@ -10,13 +10,17 @@ import net.minecraft.client.gui.components.*;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
-final class ModelScreen extends Screen {
+final class ModelScreen extends PilotScreen {
     private final Brain original=Pilot.brain==null?Brain.DEFAULT:Pilot.brain;
     private String secret=original.session(),env=original.keyEnv(),note="粘贴并获取会向上方地址发送 Key，请核对域名";
     private String address=original.endpoint(),selected=original.model();
     private boolean compatible=original.compatible();
     private List<String> catalog=List.of();
     private CompletableFuture<String> pending;
+    private Brain probing;
+    String capability(String id){
+        try{return Control.cfg.capabilities.getOrDefault(Control.capabilityId(address,id),"");}catch(Exception e){return "";}
+    }
     private CompletableFuture<List<String>> fetching;
     private EditBox model;
     private Button probe,refresh,pick,save;
@@ -106,7 +110,7 @@ final class ModelScreen extends Screen {
     private void probe(){
         try{
             var b=candidate();reset();note="正在验证所选模型的聊天和 JSON 响应…";
-            pending=b.probe(secret);
+            probing=b;pending=b.probe(secret);
         }catch(RuntimeException e){note="请检查 URL 和模型 ID";}
         updateButtons();
     }
@@ -122,8 +126,11 @@ final class ModelScreen extends Screen {
             if(!catalog.isEmpty()){openPicker();return;}
         }
         if(pending!=null&&pending.isDone()){
-            try{note=RunAdvisor.parse(pending.join(),Set.of("progress"))!=null?"所选模型验证通过，已收到指定格式":"模型有响应，返回格式不符";}
-            catch(RuntimeException e){note=Brain.problem(e);}
+            try{
+                boolean valid=RunAdvisor.parse(pending.join(),Set.of("progress"))!=null;
+                Control.recordProbe(probing,valid?"JSON 已验证":"格式待核对");
+                note=valid?"所选模型验证通过，已收到指定格式":"模型有响应，返回格式不符";
+            }catch(RuntimeException e){note=Brain.problem(e);Control.recordProbe(probing,note);}
             pending=null;updateButtons();
         }
     }
