@@ -26,9 +26,11 @@ final class SurvivalBuild implements RunStep {
     }
     public String status(){return message+" · "+i+"/"+site.pieces.size();}
     public void cancel(Minecraft m){if(nav!=null)nav.cancel(m);if(stairs!=null)stairs.cancel(m);if(m.player!=null&&m.level!=null&&site.surveyed())site.saveShortage(m);}
-    static BlockHitResult support(Minecraft m,BlockPos q){
+    static BlockHitResult support(Minecraft m,BlockPos q){return support(m,q,null);}
+    static BlockHitResult support(Minecraft m,BlockPos q,Direction.Axis axis){
         var p=m.player;
         for(Direction side:Direction.values()){
+            if(axis!=null&&side.getAxis()!=axis)continue;
             var b=q.relative(side.getOpposite());var s=m.level.getBlockState(b);
             if(!s.isFaceSturdy(m.level,b,side)||s.hasBlockEntity()||!s.getFluidState().isEmpty())continue;
             var end=Vec3.atCenterOf(b).relative(side,.499);
@@ -53,13 +55,13 @@ final class SurvivalBuild implements RunStep {
         if(nav!=null){if(nav.tick(m)){nav.cancel(m);nav=null;delay=4;}return false;}
         if(i>=site.pieces.size()){
             for(int j=0;j<160&&verified<site.pieces.size();j++){
-                var v=site.pieces.get(verified++);if(!m.level.getBlockState(v.pos()).is(v.block()))throw new IllegalStateException("缺块 "+v.pos().toShortString());
+                var v=site.pieces.get(verified++);if(!v.matches(m.level.getBlockState(v.pos())))throw new IllegalStateException("缺块 "+v.pos().toShortString());
             }
             return verified==site.pieces.size();
         }
         var piece=site.pieces.get(i);var q=piece.pos();var state=m.level.getBlockState(q);
         if(!m.level.isLoaded(q)||!m.level.getWorldBorder().isWithinBounds(q))throw new IllegalStateException("施工位置尚未加载");
-        if(state.is(piece.block())){
+        if(piece.matches(state)){
             if(waiting==i&&Workshop.count(m,net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(piece.block()).getPath())>=previous)
                 throw new IllegalStateException("方块已出现，但材料消耗未确认");
             waiting=-1;site.placed(i++);tries=0;visited.clear();
@@ -70,7 +72,7 @@ final class SurvivalBuild implements RunStep {
         if(!state.isAir()||!m.level.isLoaded(q)||Atlas.forbidden(q))throw new IllegalStateException("场地已变化 "+q.toShortString());
         String id=net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(piece.block()).getPath();
         if(Workshop.usable(m,id)<1)throw new IllegalStateException("缺少 "+id+" · "+q.toShortString()+" · 蓝图可按清单备料");
-        var hit=support(m,q);
+        var hit=support(m,q,piece.axis());
         if(hit==null||m.player.getBoundingBox().intersects(new AABB(q))){
             if(stairs!=null)throw new IllegalStateException("高处目标仍不可见，保留阶梯以防坠落");
             var grid=new Navigator.Terrain(m.level);

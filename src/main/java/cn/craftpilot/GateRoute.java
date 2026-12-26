@@ -215,6 +215,24 @@ final class GateRoute implements RunStep {
             default->throw new IllegalStateException("旅程无效");
         };
     }
+    // Identity is the exact bottom edge on the active portal plane. Two parallel
+    // portals can share neighbours without ever belonging to one another.
+    static BlockPos gateBase(Minecraft m,BlockPos q){
+        if(q==null||!m.level.isLoaded(q)||!NETHER.test(m.level.getBlockState(q)))return null;
+        var axis=m.level.getBlockState(q).getValue(NetherPortalBlock.AXIS);
+        var side=axis==Direction.Axis.X?Direction.WEST:Direction.NORTH;
+        for(var d:List.of(Direction.DOWN,side)){
+            for(int n=0;n<=21;n++){
+                var b=q.relative(d);
+                if(!m.level.isLoaded(b))return null;
+                var s=m.level.getBlockState(b);
+                if(!NETHER.test(s)||s.getValue(NetherPortalBlock.AXIS)!=axis)break;
+                if(n==21)return null;
+                q=b;
+            }
+        }
+        return q.immutable();
+    }
     static BlockPos linkedPortal(Minecraft m,BlockPos at){
         if(at==null||!m.level.isLoaded(at))return null;
         if(NETHER.test(m.level.getBlockState(at)))return at.immutable();
@@ -225,19 +243,17 @@ final class GateRoute implements RunStep {
             if(d<nearest){best=q.immutable();nearest=d;}
         }
         if(best==null)return null;
-        var open=new ArrayDeque<BlockPos>();var connected=new HashSet<BlockPos>();open.add(best);
-        while(!open.isEmpty()&&connected.size()<512){
-            var q=open.removeFirst();if(!connected.add(q))continue;
-            for(var side:Direction.values()){
-                var next=q.relative(side);
-                if(m.level.isLoaded(next)&&NETHER.test(m.level.getBlockState(next))&&!connected.contains(next))open.addLast(next);
-            }
+        var base=gateBase(m,best);
+        if(base==null)return null;
+        for(var q:BlockPos.betweenClosed(at.offset(-2,-2,-2),at.offset(2,3,2))){
+            if(!m.level.isLoaded(q))return null;
+            if(NETHER.test(m.level.getBlockState(q))&&!base.equals(gateBase(m,q)))return null;
         }
-        for(var q:BlockPos.betweenClosed(at.offset(-2,-2,-2),at.offset(2,3,2)))
-            if(m.level.isLoaded(q)&&NETHER.test(m.level.getBlockState(q))&&!connected.contains(q))return null;
         return best;
     }
     private int backIndex=-2;
+    private List<Journey.Point> frozenReturn;
+    private BlockPos lockedGate;
     private boolean nether(Minecraft m){
         if(build!=null){
             if(build.tick(m)){portal=build.result();build=null;}
@@ -248,7 +264,8 @@ final class GateRoute implements RunStep {
             var j=Pilot.run==null?null:Pilot.run.j;
             var here=m.player.blockPosition();
             if(j!=null&&!j.netherTrail.isEmpty()&&here.distSqr(home)>64){
-                var list=j.netherTrail;
+                if(frozenReturn==null)frozenReturn=List.copyOf(j.netherTrail);
+                var list=frozenReturn;
                 if(backIndex==-2){
                     double best=Double.MAX_VALUE;int start=-1;
                     for(int i=list.size()-1;i>=0;i--){
@@ -266,6 +283,8 @@ final class GateRoute implements RunStep {
             }
             var entry=j!=null&&j.netherGate!=null?j.netherGate.pos():home;
             if(entry.distSqr(here)>64){travel(m,entry,3,"沿原路返回地狱门");return false;}
+            if(j!=null&&j.netherGate!=null&&!NETHER.test(m.level.getBlockState(entry)))
+                throw new IllegalStateException("已登记的返程门被拆除，不改走邻门");
             portal=linkedPortal(m,entry);
             if(portal==null)throw new IllegalStateException("记录的返程门失效或附近有多个入口，已停止");
         }else portal=nearNetherGate(m);
@@ -418,13 +437,21 @@ final class GateRoute implements RunStep {
         }
         var gate=vertical?NETHER:END;
         if(!gate.test(m.level.getBlockState(portal))){
+            if(vertical&&lockedGate!=null)throw new IllegalStateException("锁定的传送门已失效");
             portal=approach=null;entering=false;release(m);return false;
+        }
+        if(vertical){
+            var base=gateBase(m,portal);
+            if(base==null||lockedGate!=null&&!lockedGate.equals(base))throw new IllegalStateException("传送门平面改变或未加载，已停止");
+            lockedGate=base;
+            if(Atlas.forbidden(portal))throw new IllegalStateException("指定传送门在禁区");
         }
         if(vertical)while(portal.getY()>m.level.getMinY()&&NETHER.test(m.level.getBlockState(portal.below())))portal=portal.below();
         if(!entering&&portal.distSqr(p.blockPosition())>144){
             travel(m,portal,7,"接近已激活的传送门");return false;
         }
         if(!entering&&vertical&&NETHER.test(m.level.getBlockState(p.blockPosition()))&&!p.isOnPortalCooldown()){
+            if(!lockedGate.equals(gateBase(m,p.blockPosition())))throw new IllegalStateException("进入了其他传送门，请核实位置");
             portal=p.blockPosition();entering=true;
             if(Pilot.run!=null)Pilot.run.j.enter(m.level.dimension().identifier().toString(),portal);
         }
@@ -467,7 +494,8 @@ final class GateRoute implements RunStep {
         for(var raw:BlockPos.withinManhattan(portal,4,0,4)){
             BlockPos q=raw.immutable();
             var state=m.level.getBlockState(q);
-            if(!(vertical?NETHER:END).test(state))continue;
+            if(!(vertical?NETHER:END).test(state)||Atlas.forbidden(q))continue;
+            if(vertical&&!lockedGate.equals(gateBase(m,q)))continue;
             for(var d:Direction.Plane.HORIZONTAL){
                 if(vertical&&state.getValue(NetherPortalBlock.AXIS)==d.getAxis())continue;
                 var edge=q.relative(d);

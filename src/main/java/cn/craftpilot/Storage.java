@@ -55,6 +55,7 @@ final class Storage implements RunStep {
             pos=hit.getBlockPos().immutable();
             if(saved!=null&&(!saved.pos.pos().equals(pos)||!saved.id.equals(id)||saved.deposit!=deposit||saved.amount!=amount))
                 throw new IllegalStateException("请对准上次的同一容器");
+            if(Atlas.forbidden(pos))throw new IllegalStateException("容器在禁区内");
             var state=m.level.getBlockState(pos);
             if(!state.is(Blocks.CHEST)&&!state.is(Blocks.BARREL)&&!state.is(Blocks.ENDER_CHEST)&&!(state.getBlock() instanceof net.minecraft.world.level.block.ShulkerBoxBlock))throw new IllegalStateException("请先对准普通箱子或木桶");
             use(m,hit);opened=true;delay=6;return false;

@@ -21,8 +21,8 @@ final class BlueprintImport extends Screen {
     private Draft draft;
     private String note="读取本机 CraftPilotMemory/imports 下的 .schem 或 .nbt";
     private CompletableFuture<Draft> pending;
-    private static final List<String> options=List.of("stone_bricks","cobblestone","oak_planks","glass","white_concrete","跳过");
-    record Point(int x,int y,int z,String id){}
+    private static final List<String> options=List.of("stone_bricks","cobblestone","oak_planks","glass","white_concrete","oak_log","spruce_planks","dark_oak_planks","quartz_block","sandstone","terracotta","bricks","sea_lantern","跳过");
+    record Point(int x,int y,int z,String id,String axis){}
     record Draft(String title,List<Point> cells){}
     BlueprintImport(){super(Component.literal("导入结构蓝图"));}
     static void check(boolean pass){if(!pass)throw new IllegalArgumentException("尺寸、调色板或坐标无效");}
@@ -33,7 +33,8 @@ final class BlueprintImport extends Screen {
     static void add(List<Point> points,int x,int y,int z,String block){
         String id=normalize(block);if(Set.of("air","void_air","cave_air","structure_void").contains(id))return;
         check(points.size()<25000&&x>=0&&x<49&&z>=0&&z<49&&y>=0&&y<32);
-        points.add(new Point(x,y,z,id));
+        var axis=java.util.regex.Pattern.compile("(?:\\[|,)axis=([xyz])(?:,|\\])").matcher(block);
+        points.add(new Point(x,y,z,id,axis.find()?axis.group(1):""));
     }
     static Draft load(Path p){
         try{
@@ -52,7 +53,9 @@ final class BlueprintImport extends Screen {
                     int n=entry.getIntOr("state",-1);check(n>=0&&n<palette.size());
                     int x=pos.getIntOr(0,-1),y=pos.getIntOr(1,-1),z=pos.getIntOr(2,-1);
                     check(x>=0&&x<width&&y>=0&&y<h&&z>=0&&z<depth);
-                    add(points,x,y,z,palette.getCompoundOrEmpty(n).getStringOr("Name",""));
+                    var material=palette.getCompoundOrEmpty(n);
+                    String axis=material.getCompoundOrEmpty("Properties").getStringOr("axis","");
+                    add(points,x,y,z,material.getStringOr("Name","")+(axis.matches("[xyz]")?"[axis="+axis+"]":""));
                 }
             }else{
                 int version=data.getIntOr("Version",-1);check(version==2||version==3);
@@ -79,11 +82,13 @@ final class BlueprintImport extends Screen {
         var list=root.getAsJsonArray("cells");var cells=new ArrayList<Design.Cell>();var used=new BitSet(49*49*32);
         check(list.size()>0&&list.size()<=25000);
         for(var el:list){
-            var a=el.getAsJsonArray();check(a.size()==4);
+            var a=el.getAsJsonArray();check(a.size()==4||a.size()==5);
             for(int i=0;i<3;i++)check(a.get(i).isJsonPrimitive()&&a.get(i).getAsJsonPrimitive().isNumber()&&a.get(i).getAsString().matches("-?[0-9]{1,2}"));
             int x=a.get(0).getAsInt(),y=a.get(1).getAsInt(),z=a.get(2).getAsInt();var id=normalize(a.get(3).getAsString());
             check(x>=-24&&x<=24&&z>=0&&z<=48&&y>=0&&y<32&&Design.allowed(id));
-            int i=(y*49+z)*49+x+24;check(!used.get(i));used.set(i);cells.add(new Design.Cell(x,y,z,id,"导入结构"));
+            int i=(y*49+z)*49+x+24;check(!used.get(i));used.set(i);String axis=a.size()==5?a.get(4).getAsString():"";
+            check(axis.isEmpty()||axis.matches("[xyz]"));
+            cells.add(new Design.Cell(x,y,z,id,axis.isEmpty()?"导入结构":"导入结构·"+axis));
         }
         cells.sort(Comparator.comparingInt(Design.Cell::y).thenComparingInt(Design.Cell::z).thenComparingInt(Design.Cell::x));
         return new Design("导入结构",List.copyOf(cells));
@@ -93,7 +98,7 @@ final class BlueprintImport extends Screen {
         int center=(draft.cells().stream().mapToInt(Point::x).max().orElseThrow()+draft.cells().stream().mapToInt(Point::x).min().orElseThrow())/2;
         for(var p:draft.cells()){
             String id=mapping.getOrDefault(p.id,p.id);if(id.equals("跳过"))continue;
-            var a=new JsonArray();a.add(p.x-center);a.add(p.y);a.add(p.z);a.add(id);list.add(a);
+            var a=new JsonArray();a.add(p.x-center);a.add(p.y);a.add(p.z);a.add(id);if(id.equals(p.id)&&!p.axis.isEmpty())a.add(p.axis);list.add(a);
         }
         var design=readCells(root);
         Site.preview(minecraft,"导入结构",root.toString(),design);
@@ -138,7 +143,7 @@ final class BlueprintImport extends Screen {
         try{
             draft=pending.join();page=0;
             for(var p:draft.cells())if(!Design.allowed(p.id))mapping.putIfAbsent(p.id,"跳过");
-            note=mapping.isEmpty()?"材料均受支持，方块属性按默认值处理":"点击各行选择替代品，未知材料默认跳过";
+            note=mapping.isEmpty()?"材料均受支持，保留柱体轴向":"点击各行选择替代品，未知材料默认跳过";
         }catch(Exception e){note="文件不兼容或过大 · 49×49×32 以内，最多 25000 块";}
         pending=null;rebuildWidgets();
     }
@@ -146,7 +151,7 @@ final class BlueprintImport extends Screen {
     public void extractRenderState(GuiGraphicsExtractor g,int x,int y,float t){
         super.extractRenderState(g,x,y,t);int u=width/2,v=height/2;
         g.centeredText(font,draft==null?"导入原版结构或 Sponge 蓝图 · "+files.size()+" 个文件":"结构 "+draft.cells.size()+" 块 · "+mapping.size()+" 种材料需确认",u,v-96,0xff87f2d0);
-        g.centeredText(font,"仅导入方块 · 忽略容器内容、方块状态和实体",u,v-77,0xffffd08d);
+        g.centeredText(font,"保留柱体轴向 · 忽略实体、容器内容和其余状态",u,v-77,0xffffd08d);
         g.centeredText(font,font.plainSubstrByWidth(note,288),u,v+59,0xffc3f6ee);
     }
 }

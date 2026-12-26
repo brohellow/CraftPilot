@@ -106,6 +106,9 @@ final class Workshop implements RunStep {
     private static String material(String name){
         return switch(name){
             case "#minecraft:planks"->"planks";
+            case "#minecraft:coals"->"fuel";
+            case "#minecraft:oak_logs","#minecraft:spruce_logs","#minecraft:birch_logs","#minecraft:dark_oak_logs","#minecraft:cherry_logs","#minecraft:acacia_logs","#minecraft:jungle_logs","#minecraft:mangrove_logs","#minecraft:pale_oak_logs"->name.substring(11,name.length()-1);
+            case "#minecraft:crimson_stems","#minecraft:warped_stems"->name.substring(11,name.length()-1);
             case "#minecraft:stone_crafting_materials","#minecraft:stone_tool_materials"->"stone_material";
             case "#minecraft:logs","#minecraft:logs_that_burn"->"log";
             default->{
@@ -219,7 +222,7 @@ final class Workshop implements RunStep {
     private CraftingMenu owned;
     private Recipe batch;
     private final Deque<Cell> cells=new ArrayDeque<>();
-    private int ticks,delay,timeout,previous;
+    private int ticks,delay,timeout,previous,remainderBefore;
     private boolean opening,placing,taken,equipping,closed;
     private BlockPos tablePos;
     Workshop(String item,int count){this(item,count,0);}
@@ -314,7 +317,10 @@ final class Workshop implements RunStep {
         int units=outputPerBatch(id),batches=(n+units-1)/units;
         var required=new TreeMap<String,Integer>();
         for(char t:r.shape.toCharArray())if(t!=' '&&t!='/')required.merge(r.ingredient(t),batches,Math::addExact);
-        required.forEach((k,v)->require(k,v,pool,missing,stack,budget));stack.remove(id);
+        var ingredients=new ArrayList<>(required.keySet());
+        ingredients.sort(Comparator.comparingInt(k->Set.of("planks","log","stone_material","fuel").contains(k)?1:0));
+        for(String k:ingredients)require(k,required.get(k),pool,missing,stack,budget);
+        stack.remove(id);
         pool.merge(id,Math.multiplyExact(batches,units)-n,Math::addExact);
     }
     private static Recipe nextRecipe(Minecraft m,String item){return nextRecipe(m,item,new HashSet<>());}
@@ -354,6 +360,7 @@ final class Workshop implements RunStep {
         if(m.player.getInventory().getFreeSlot()<0)throw new IllegalStateException("背包已满，请至少空出一格");
         batchMenu=menu;batch=r;taken=false;cells.clear();
         previous=count(m,r.output);timeout=0;
+        remainderBefore=switch(r.output){case "cake"->count(m,"bucket");case "honey_block"->count(m,"glass_bottle");default->0;};
         String[] rows=r.shape.split("/");
         for(int y=0;y<rows.length;y++)for(int x=0;x<rows[y].length();x++){
             char token=rows[y].charAt(x);
@@ -375,6 +382,9 @@ final class Workshop implements RunStep {
                 }
             }
             if(count(m,batch.output)>previous && batchMenu.getInputGridSlots().stream().noneMatch(Slot::hasItem)){
+                if(batch.output.equals("cake")&&count(m,"bucket")<remainderBefore+3||batch.output.equals("honey_block")&&count(m,"glass_bottle")<remainderBefore+4){
+                    if(timeout>70)throw new IllegalStateException("未确认全部容器余料回到背包，请核对");return;
+                }
                 batch=null;batchMenu=null;delay=2;
             }
             return;

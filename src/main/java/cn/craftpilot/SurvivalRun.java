@@ -186,7 +186,7 @@ final class SurvivalRun {
             if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Emergency||step instanceof WaterCrossing)&&Vitals.emergency(m)&&!crossing&&!ownsScreen(m)){
                 planned.clear();release(m);j.recorder.write(m,j,"interrupted","环境风险变化，重选应急操作");return null;
             }
-            if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Combat||step instanceof EndFight||step instanceof Emergency)
+            if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Combat||step instanceof EndFight||step instanceof Emergency||step instanceof LabObservation)
                     &&!crossing&&(p.getHealth()<actionHealth||j.ticks%10==0&&Combat.threat(m))){
                 planned.clear();release(m);j.recorder.write(m,j,"interrupted",action+" 受到攻击，等待模型重选");return null;
             }
@@ -226,7 +226,7 @@ final class SurvivalRun {
                     if(logs*4+boards<4&&!Workshop.nearTable(m)&&count(m,"crafting_table")==0)names.remove("furnace");
                     if(j.recorder.hasTorchEvent()&&!Combat.threat(m))reviewing=true;
                 }
-                if(test.startsWith("T03 模拟请求中断复核"))reviewing=true;
+                if(test.startsWith("T03 模拟请求中断复核")||test.startsWith("Q04 观察")||test.startsWith("Q06 观察"))reviewing=true;
                 var verdicts=Set.of("pass","fail","inconclusive");
                 if(!test.isEmpty()&&(reviewing||j.recorder.calls==Math.min(32,Control.cfg.limit())-1))names.keySet().retainAll(verdicts);
                 else if(test.equals(Reports.FOREST)||test.equals(Reports.LIGHT)){
@@ -263,6 +263,7 @@ final class SurvivalRun {
                 planned.addAll(review.planned());
                 label=action;selected.run().run();return null;
             }
+            if(step instanceof LabObservation||step instanceof FacilityCheck&&test.startsWith("Q04 采样")){release(m);return "隔离观察结束";}
             if(label.equals("寻找下界要塞"))fortress=true;
             if(label.equals("回收物资")){j.death=null;leg=0;}
             if(!(step instanceof Navigator)&&!label.equals("应对威胁")&&!label.equals("寻找下界要塞"))failed=0;
@@ -332,7 +333,18 @@ final class SurvivalRun {
             out.put("fail",new Option("验收未通过",()->{}));
             out.put("inconclusive",new Option("证据不足",()->{}));
         }
-        if(j.finished||test.startsWith("T03 模拟请求中断复核")||test.startsWith("T03 断流触发"))return out;
+        if(test.startsWith("Q04 采样")&&Control.lab(m)&&"lab-furnace".equals(System.getProperty("pilot.run"))){
+            out.keySet().removeAll(Set.of("pass","fail","inconclusive"));
+            out.put("inspect",new Option("核对双炉进料、燃料和成品",()->{
+                var q=m.player.blockPosition().south(4);
+                start(m,"双炉观察",new FacilityCheck(m,new FacilityCheck.Unit(4,q.getX(),q.getY(),q.getZ(),net.minecraft.core.Direction.SOUTH.get2DDataValue())));
+            }));return out;
+        }
+        if(test.startsWith("Q06 采样")&&Control.lab(m)){
+            out.keySet().removeAll(Set.of("pass","fail","inconclusive"));
+            out.put("observe",new Option("击杀隔离靶怪，观察漏斗和经验",()->start(m,"观察收集口",new LabObservation())));return out;
+        }
+        if(j.finished||test.startsWith("Q04 观察")||test.startsWith("Q06 观察")||test.startsWith("T03 模拟请求中断复核")||test.startsWith("T03 断流触发"))return out;
         var p=m.player;
         var nearbyDrops=m.level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,p.getBoundingBox().inflate(14,6,14),e->e.isAlive()&&p.distanceToSqr(e)<210&&DropPickup.fits(m,e));
         nearbyDrops.stream().map(e->SurvivalHands.item(e.getItem())).filter(id->id.matches("[a-z0-9_]{1,48}"))
@@ -344,9 +356,9 @@ final class SurvivalRun {
             if(test.contains("原木"))out.keySet().removeIf(k->k.startsWith("pickup_")&&!k.endsWith("_log"));return out;
         }
         if(!test.isEmpty()&&j.recorder.calls<=32)addTestOptions(m,out);
-        if(test.equals(Reports.LIGHT)&&count(m,"torch")>0){
+        if(test.equals(Reports.LIGHT)&&count(m,"torch")>0&&!MineLight.dark(m)){
             var ore=GateRoute.nearest(m,b->b.is(Blocks.IRON_ORE),1,Set.of(),q->q.distSqr(p.blockPosition())<18*18);
-            if(ore!=null&&m.level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK,ore.above())<=5&&!m.level.canSeeSky(ore.above()))
+            if(ore!=null&&ore.distSqr(p.blockPosition())>4&&m.level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK,ore.above())<=5&&!m.level.canSeeSky(ore.above()))
                 out.put("dark_ore",new Option("靠近已发现的暗矿石",()->start(m,"前往暗矿",new Navigator(ore,2))));
         }
         if(Care.sick(m)&&count(m,"milk_bucket")>0&&!p.isUnderWater()&&!p.isOnFire())out.put("cure",new Option("喝牛奶清除全部效果，含增益",()->start(m,"清除异常状态",new Care("milk",1))));

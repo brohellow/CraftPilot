@@ -17,6 +17,8 @@ final class PlanView extends Screen {
     private boolean confirm,pickupArmed,saved;
     private String warning="";
     private final BitSet unfinished=new BitSet(2401);
+    private final BitSet lacking=new BitSet(2401);
+    private final Map<Integer,String> gaps=new HashMap<>();
     private final Map<String,Integer> usable=new HashMap<>();
     private Button build;
     public void tick(){
@@ -27,6 +29,17 @@ final class PlanView extends Screen {
                 var c=site.design.cells().get(i);unfinished.set(c.z()*49+24+(site.data.mirror()?-c.x():c.x()));
             }
             for(var id:site.amounts.keySet())usable.put(id,Workshop.usable(minecraft,id));
+            if(!minecraft.player.isCreative()){
+                var available=new HashMap<>(usable);
+                for(int i=0;i<site.pieces.size();i++)if(site.unfinished(i)){
+                    var c=site.design.cells().get(i);
+                    int col=c.z()*49+24+(site.data.mirror()?-c.x():c.x());
+                    if(available.merge(c.block(),-1,Integer::sum)<0){
+                        lacking.set(col);gaps.putIfAbsent(col,"缺 "+c.block()+" · "+site.pieces.get(i).pos().toShortString());
+                    }
+                }
+                if(!lacking.isEmpty())warning="橙色缺料 "+lacking.cardinality()+" 列 · 悬停看首处坐标；暗色已完成";
+            }
             site.saveShortage(minecraft);
         }
         if(build!=null){
@@ -99,12 +112,12 @@ final class PlanView extends Screen {
         for(int u=start;u<start+w;u++)for(int v=site.minZ;v<=site.maxZ;v++){
             var c=top[u+24][v];if(c==null)continue;
             int px=x-78-w*scale/2+(u-start)*scale,py=y-25-h*scale/2+(site.maxZ-v)*scale;
-            int col=rgb(c.block());
+            int col=lacking.get(v*49+24+u)?0xffff793d:rgb(c.block());
             g.fill(px,py,px+scale,py+scale,col);
             if(saved&&!unfinished.get(v*49+24+u))g.fill(px,py,px+scale,py+scale,0xbb153237);
             if((u+v)%2==0)g.fill(px,py,px+scale,py+scale,0x13000000);
             if(mx>=px&&mx<px+scale&&my>=py&&my<py+scale)
-                g.setTooltipForNextFrame(Component.literal(BuiltInRegistries.BLOCK.getValue(Identifier.parse("minecraft:"+c.block())).getName().getString()+" · 高 "+(c.y()+1)),mx,my);
+                g.setTooltipForNextFrame(Component.literal(gaps.getOrDefault(v*49+24+u,BuiltInRegistries.BLOCK.getValue(Identifier.parse("minecraft:"+c.block())).getName().getString()+" · 高 "+(c.y()+1))),mx,my);
         }
         g.text(font,"材料  "+(page+1)+"/"+((list.size()+6)/7),x,y-83,0xffb2e8e1);
         for(int i=0;i<7 && page*7+i<list.size();i++){

@@ -49,19 +49,21 @@ final class BookMarket {
         while(recent.size()>160)recent.remove(recent.keySet().iterator().next());
         if(changed)Journal.save(active,recent.values().toArray());
     }
-    static List<String> suggestions(Minecraft m,ItemStack base){
+    static List<String> suggestions(Minecraft m,ItemStack base,Set<net.minecraft.core.Holder<Enchantment>> planned,List<String> missing,boolean any){
         enter(m);var out=new ArrayList<String>();var registry=m.level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
-        for(var e:recent.values()){
+        for(var e:recent.values().stream().sorted(Comparator.comparingInt(Offer::level).reversed()).toList()){
+            if(!any&&(!e.key.startsWith("minecraft:")||!missing.contains(e.key.substring(10))))continue;
             if(e.remaining<1||System.currentTimeMillis()-e.observed>7L*24*3600*1000)continue;
             var key=registry.get(Identifier.tryParse(e.key)).orElse(null);
             if(key==null||!key.value().canEnchant(base)||base.getEnchantments().getLevel(key)>=e.level
-                ||base.getEnchantments().keySet().stream().anyMatch(k->!k.equals(key)&&!Enchantment.areCompatible(k,key)))continue;
+                ||planned.stream().anyMatch(k->!k.equals(key)&&!Enchantment.areCompatible(k,key)))continue;
             boolean available=false;
             for(int i=0;i<36;i++){
-                var book=m.player.getInventory().getItem(i).get(DataComponents.STORED_ENCHANTMENTS);
+                var candidate=m.player.getInventory().getItem(i);if(ProtectedStacks.locked(candidate))continue;
+                var book=candidate.get(DataComponents.STORED_ENCHANTMENTS);
                 if(book!=null&&book.getLevel(key)>=e.level){available=true;break;}
             }
-            if(!available)out.add(e.key.substring(e.key.indexOf(':')+1)+" "+e.level+" · "+e.price+" · 余 "+e.remaining);
+            if(!available){planned.add(key);missing.remove(e.key.substring(e.key.indexOf(':')+1));out.add(e.key+" "+e.level+" · "+e.price+" · 余 "+e.remaining);}
         }
         return out;
     }

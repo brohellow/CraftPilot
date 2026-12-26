@@ -12,8 +12,20 @@ import net.minecraft.world.item.enchantment.*;
 import static cn.craftpilot.SurvivalHands.*;
 
 final class Village implements RunStep {
+    static final Map<String,String> wants=Map.of("规划耐久修补","durable","规划时运镐","fortune","规划精准采集镐","silk","规划保护护甲","armor","规划力量弓","ranged");
+    static List<String> requested(String id){
+        return switch(id){
+            case "durable"->List.of("unbreaking","mending");
+            case "fortune"->List.of("fortune","efficiency","unbreaking","mending");
+            case "silk"->List.of("silk_touch","efficiency","unbreaking","mending");
+            case "armor"->List.of("protection","unbreaking","mending");
+            case "ranged"->List.of("power","unbreaking","mending");
+            default->List.of();
+        };
+    }
     final String id;int ticks,calm;ZombieVillager patient;Combat combat;String status="检查现场";BlockPos center;
     int lastRaid=-10000,waves,spotted,lastSize,issuedAt,appleStart;
+    Navigator approach;
     ZombieVillager pending;boolean thrown;int throwTick;
     private boolean watch(Minecraft m){
         var p=m.player;
@@ -77,32 +89,42 @@ final class Village implements RunStep {
     }
     Village(String id){this.id=id;}
     public String status(){return status;}
-    public void cancel(Minecraft m){if(combat!=null)combat.cancel(m);}
+    public void cancel(Minecraft m){if(approach!=null)approach.cancel(m);if(combat!=null)combat.cancel(m);}
     public boolean tick(Minecraft m){
         var p=m.player;
         if(id.equals("defense"))return watch(m);
-        if(id.equals("books")){
+        if(id.equals("books")||wants.containsValue(id)){
+            var desired=requested(id);
             var base=p.getMainHandItem();if(base.isEmpty())throw new IllegalStateException("请手持要配装的物品");
-            var planned=new HashSet<>(base.getEnchantments().keySet());var good=new ArrayList<String>();var bad=new ArrayList<String>();
+            var planned=new LinkedHashSet<>(base.getEnchantments().keySet());var good=new ArrayList<String>();var bad=new ArrayList<String>();
             for(int i=0;i<36;i++){
-                var s=p.getInventory().getItem(i);var book=s.get(DataComponents.STORED_ENCHANTMENTS);if(book==null)continue;
+                var s=p.getInventory().getItem(i);if(ProtectedStacks.locked(s))continue;var book=s.get(DataComponents.STORED_ENCHANTMENTS);if(book==null)continue;
                 for(var key:book.keySet()){
+                    if(!desired.isEmpty()&&!desired.contains(key.unwrapKey().map(k->k.identifier().getPath()).orElse("")))continue;
                     String label=key.unwrapKey().map(k->k.identifier().getPath()).orElse("未知")+" "+book.getLevel(key);
                     if(!key.value().canEnchant(base)||planned.stream().anyMatch(a->!a.equals(key)&&!Enchantment.areCompatible(a,key)))bad.add(label);
                     else{good.add(label);planned.add(key);}
                 }
             }
-            var quotes=BookMarket.suggestions(m,base);
-            var summary=Map.of("item",item(base),"compatible",good,"conflicts",bad,"missingAtMerchant",quotes,"emeralds",Workshop.usable(m,"emerald"),"blankBooks",Workshop.usable(m,"book"));
+            var missing=new ArrayList<>(desired);
+            for(var key:planned)key.unwrapKey().ifPresent(k->missing.remove(k.identifier().getPath()));
+            var quotes=BookMarket.suggestions(m,base,planned,missing,desired.isEmpty());
+            for(var key:planned)key.unwrapKey().ifPresent(k->missing.remove(k.identifier().getPath()));
+            var summary=Map.of("item",item(base),"requested",desired,"notFoundOrIncompatible",missing,"compatible",good,"conflicts",bad,"missingAtMerchant",quotes,"emeralds",Workshop.usable(m,"emerald"),"blankBooks",Workshop.usable(m,"book"));
             Journal.save(Journal.project(Journal.world(m)).resolve("books.json"),summary);
             if(Pilot.job!=null)Pilot.job.event("books",summary);
-            status="可用 "+good.size()+" · 冲突 "+bad.size()+" · 可购缺书 "+quotes.size()+(quotes.isEmpty()?"":" · "+quotes.getFirst());return true;
+            status=(missing.isEmpty()?"":"待找或不兼容 "+missing+" · ")+"可用 "+good.size()+" · 冲突 "+bad.size()+" · 可购缺书 "+quotes.size()+(quotes.isEmpty()?"":" · "+quotes.getFirst());return true;
         }
         if(++ticks>6500||m.level.isBrightOutside()&&patient!=null&&m.level.canSeeSky(patient.blockPosition()))throw new IllegalStateException("请遮阳并检查隔离间");
         if(patient==null){
             if(pending==null){
-                if(!(m.hitResult instanceof EntityHitResult h)||!(h.getEntity() instanceof ZombieVillager z))throw new IllegalStateException("请先对准遮阳且隔离的僵尸村民");
-                pending=z;
+                if(m.hitResult instanceof EntityHitResult h&&h.getEntity() instanceof ZombieVillager z)pending=z;
+                else if(id.equals("weaken")){
+                    var targets=m.level.getEntitiesOfClass(ZombieVillager.class,p.getBoundingBox().inflate(7),v->v.isAlive()&&p.hasLineOfSight(v)&&
+                        p.getLookAngle().dot(v.getEyePosition().subtract(p.getEyePosition()).normalize())>.997&&isolated(m,v));
+                    if(targets.size()!=1)throw new IllegalStateException("请将准星对准唯一隔离目标的头部");
+                    pending=targets.getFirst();
+                }else throw new IllegalStateException("请先对准遮阳且隔离的僵尸村民");
             }
             var z=pending;var q=z.blockPosition();
             if(!z.isAlive()||!p.hasLineOfSight(z)||!isolated(m,z)||z.isConverting()||Workshop.usable(m,"golden_apple")<1)
@@ -110,8 +132,13 @@ final class Village implements RunStep {
             if(!z.hasEffect(MobEffects.WEAKNESS))return weaken(m,z);
             if(!p.isWithinEntityInteractionRange(z,0)){
                 if(!thrown)throw new IllegalStateException("请在可交互距离内使用金苹果");
-                throw new IllegalStateException("已确认虚弱，请靠近后使用「治疗隔离村民」");
+                if(ticks-throwTick>180||Atlas.forbidden(q))throw new IllegalStateException("请在虚弱消失前靠近后使用「治疗隔离村民」");
+                if(approach==null)approach=new Navigator(q,2);
+                status="已确认虚弱，靠近隔离间";
+                if(approach.tick(m)&&!p.isWithinEntityInteractionRange(z,0))throw new IllegalStateException("无法从安全站位接触目标");
+                return false;
             }
+            if(approach!=null){approach.cancel(m);approach=null;}
             if(!Combat.equip(m,"golden_apple"))return false;
             if(ProtectedStacks.locked(p.getMainHandItem())||!p.getMainHandItem().getComponentsPatch().isEmpty())throw new IllegalStateException("请使用未锁定的普通金苹果");
             appleStart=Workshop.count(m,"golden_apple");

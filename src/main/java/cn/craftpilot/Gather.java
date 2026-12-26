@@ -158,6 +158,7 @@ final class Gather implements RunStep {
         scanning=false;return null;
     }
     private boolean natural(Minecraft m,BlockPos q){
+        if(Atlas.forbidden(q)||origin!=null&&q.distSqr(origin)>range()*range())return false;
         if(confirmed.contains(q))return true;
         String log=Pilot.block(m,q);
         if(!log.startsWith("minecraft:")||Atlas.forbidden(q))return false;
@@ -169,7 +170,7 @@ final class Gather implements RunStep {
         var column=new ArrayList<BlockPos>();var top=base;
         for(int i=0;i<32&&Pilot.block(m,top).equals(log);i++,top=top.above()){
             var state=m.level.getBlockState(top);
-            if(Atlas.forbidden(top)||state.hasProperty(axis)&&state.getValue(axis)!=net.minecraft.core.Direction.Axis.Y)return false;
+            if(origin!=null&&top.distSqr(origin)>range()*range()||Atlas.forbidden(top)||state.hasProperty(axis)&&state.getValue(axis)!=net.minecraft.core.Direction.Axis.Y)return false;
             for(var dir:net.minecraft.core.Direction.Plane.HORIZONTAL){
                 var neighbor=top.relative(dir);var b=m.level.getBlockState(neighbor);String type=Pilot.block(m,neighbor);
                 if(b.hasBlockEntity()||type.endsWith("_planks")||type.endsWith("_door")||type.endsWith("_stairs")||type.endsWith("_fence")||type.endsWith("_slab")||type.contains("lantern"))return false;
@@ -259,7 +260,7 @@ final class Gather implements RunStep {
             return false;
         }
         var hit=Sense.mineHit(m,trunk);
-        if(hit==null || !Pilot.block(m,trunk).endsWith("_log") || !p.onGround() || ++digTicks>160)
+        if(Atlas.forbidden(trunk)||origin==null||trunk.distSqr(origin)>range()*range()||hit==null || !Pilot.block(m,trunk).endsWith("_log") || !p.onGround() || ++digTicks>160)
             throw new IllegalStateException("树干被遮挡或挖掘超时");
         var d=hit.getLocation().subtract(p.getEyePosition());
         p.setYRot((float)Math.toDegrees(Math.atan2(-d.x,d.z)));

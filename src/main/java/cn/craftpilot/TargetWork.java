@@ -14,7 +14,7 @@ final class TargetWork implements RunStep {
         Map.entry("灌溉水渠","irrigate"),Map.entry("灌溉农田","irrigate"),Map.entry("架桥","bridge"),Map.entry("拆除自建桥","unbridge"),
         Map.entry("拴回坐骑","tie"),Map.entry("回收自放船","recover_boat"),Map.entry("寻找水下宝箱","dive"),Map.entry("水下寻宝","dive"),
         Map.entry("穿过木门","pass"),Map.entry("穿过栅栏门","pass"),Map.entry("穿过门","pass"),Map.entry("打开木门","open"),Map.entry("关闭木门","close"),Map.entry("打开栅栏门","open"),Map.entry("关闭栅栏门","close"),
-        Map.entry("登记矿物箱","orebox"),Map.entry("登记食物箱","foodbox"),Map.entry("登记杂物箱","miscbox"),
+        Map.entry("禁区第一角","area_begin"),Map.entry("禁区第二角","area_end"),Map.entry("撤销上个禁区","area_undo"),Map.entry("规划农田","farm_plan"),Map.entry("登记补给箱","supplybox"),Map.entry("回收这个潜影盒","box_recover"),Map.entry("登记矿物箱","orebox"),Map.entry("登记食物箱","foodbox"),Map.entry("登记杂物箱","miscbox"),
         Map.entry("登记出货箱","frombox"),Map.entry("登记收货箱","tobox"),Map.entry("授权熔炉","furnace"),Map.entry("开门","open"),Map.entry("关门","close"),Map.entry("检查红石","circuit"),Map.entry("采蜂蜜","honey"),
         Map.entry("耕地","till"),Map.entry("上梯子","climb"),Map.entry("下梯子","descend"),Map.entry("补种树苗","sapling"),
         Map.entry("寻找村庄","village"),Map.entry("查看库存","stock"),Map.entry("标记矿口","shaft"));
@@ -28,6 +28,8 @@ final class TargetWork implements RunStep {
         action=act;
         helper=switch(act){
             case "vine_up","vine_down","bubble_up","bubble_down"->new VerticalTransit(act);
+            case "farm_plan"->new FarmPlan();
+            case "box_recover"->new BoxRecovery();
             case "irrigate"->new Irrigation();
             case "village"->new Survey("village");
             case "bridge","unbridge"->new Footbridge(act.equals("unbridge"));
@@ -43,7 +45,7 @@ final class TargetWork implements RunStep {
         if(action.equals("climb")||action.equals("descend")){m.options.keyUp.setDown(false);m.options.keyJump.setDown(false);m.options.keyShift.setDown(false);}
         if(ownsScreen(m))m.player.closeContainer();
     }
-    public boolean ownsScreen(Minecraft m){return helper!=null?helper.ownsScreen(m):opened&&m.player!=null&&m.player.containerMenu instanceof net.minecraft.world.inventory.ChestMenu;}
+    public boolean ownsScreen(Minecraft m){return helper!=null?helper.ownsScreen(m):opened&&m.player!=null&&(m.player.containerMenu instanceof net.minecraft.world.inventory.ChestMenu||m.player.containerMenu instanceof net.minecraft.world.inventory.ShulkerBoxMenu);}
     boolean ladder(Minecraft m){
         var p=m.player;var q=p.blockPosition();var state=m.level.getBlockState(q);boolean up=action.equals("climb");
         if(age==1){
@@ -74,6 +76,11 @@ final class TargetWork implements RunStep {
         }
         if(age>2400||Combat.threat(m))throw new IllegalStateException("附近有威胁或目标超时");
         if(action.equals("climb")||action.equals("descend"))return ladder(m);
+        if(action.startsWith("area_")){
+            if(action.equals("area_undo")){message=Atlas.area(m,action,p.blockPosition());return true;}
+            if(!(m.hitResult instanceof BlockHitResult h)||h.getType()!=HitResult.Type.BLOCK)throw new IllegalStateException("请对准矩形禁区的角落");
+            message=Atlas.area(m,action,h.getBlockPos());return true;
+        }
         if(action.equals("shaft")){Atlas.mark(m,"矿口",p.blockPosition(),false);message="已记录矿口";return true;}
         if(target==null){
             if(!(m.hitResult instanceof BlockHitResult h)||h.getType()!=HitResult.Type.BLOCK)throw new IllegalStateException("请先对准要操作的方块");
@@ -106,9 +113,9 @@ final class TargetWork implements RunStep {
             &&!Set.of("till","sapling").contains(action)&&looked.getLocation().distanceTo(p.getEyePosition())<=p.blockInteractionRange())hit=looked;
         if(hit==null)throw new IllegalStateException("目标不可触及");
         switch(action){
-            case "orebox","foodbox","miscbox","frombox","tobox"->{
+            case "supplybox","orebox","foodbox","miscbox","frombox","tobox"->{
                 if(!s.is(Blocks.CHEST)&&!s.is(Blocks.BARREL))throw new IllegalStateException("请对准普通箱子或木桶");
-                String name=switch(action){case "orebox"->"矿物箱";case "foodbox"->"食物箱";case "miscbox"->"杂物箱";case "frombox"->"出货箱";default->"收货箱";};
+                String name=switch(action){case "supplybox"->"补给箱";case "orebox"->"矿物箱";case "foodbox"->"食物箱";case "miscbox"->"杂物箱";case "frombox"->"出货箱";default->"收货箱";};
                 Atlas.mark(m,name,target,true);message="已登记 "+name;return true;
             }
             case "furnace"->{Smelter.authorize(m,target);message="已登记此熔炉";return true;}
@@ -118,7 +125,7 @@ final class TargetWork implements RunStep {
                 if(s.getValue(BlockStateProperties.OPEN)==action.equals("open"))return true;
                 if(!m.level.getEntitiesOfClass(Animal.class,new AABB(target).inflate(6)).isEmpty())throw new IllegalStateException("门边有动物，不改变围栏");
             }
-            case "stock"->{if(!s.is(Blocks.CHEST)&&!s.is(Blocks.BARREL)&&!s.is(Blocks.ENDER_CHEST))throw new IllegalStateException("请对准箱子或木桶");opened=true;}
+            case "stock"->{if(!s.is(Blocks.CHEST)&&!s.is(Blocks.BARREL)&&!s.is(Blocks.ENDER_CHEST)&&!(s.getBlock() instanceof ShulkerBoxBlock))throw new IllegalStateException("请对准箱子或木桶");opened=true;}
             case "honey"->{
                 if(!s.hasProperty(BeehiveBlock.HONEY_LEVEL)||s.getValue(BeehiveBlock.HONEY_LEVEL)!=5||!CampfireBlock.isSmokeyPos(m.level,target))
                     throw new IllegalStateException("蜂蜜未满或缺少有效营火烟雾");
@@ -132,7 +139,7 @@ final class TargetWork implements RunStep {
                 if(!s.is(Blocks.DIRT)&&!s.is(Blocks.GRASS_BLOCK)||!m.level.getBlockState(target.above()).isAir())throw new IllegalStateException("请对准空旷泥土");
                 boolean water=false;for(var b:BlockPos.withinManhattan(target,4,0,4))if(m.level.getBlockState(b).is(Blocks.WATER)){water=true;break;}
                 if(!water)throw new IllegalStateException("4 格内没有可用水源");
-                if(!item(p.getMainHandItem()).endsWith("_hoe")||Vitals.worn(p.getMainHandItem()))throw new IllegalStateException("请手持可用的锄头");
+                if(ProtectedStacks.locked(p.getMainHandItem())||!item(p.getMainHandItem()).endsWith("_hoe")||Vitals.worn(p.getMainHandItem()))throw new IllegalStateException("请手持可用的锄头");
             }
             case "circuit"->{
                 var wire=new ArrayDeque<BlockPos>();var seen=new HashSet<BlockPos>();var points=new ArrayList<Object>();wire.add(target);

@@ -8,7 +8,12 @@ final class Atlas {
     record Point(int x,int y,int z,String block,long time){
         BlockPos pos(){return new BlockPos(x,y,z);}
     }
+    record Region(int x1,int z1,int x2,int z2){
+        boolean contains(BlockPos q){return q.getX()>=x1&&q.getX()<=x2&&q.getZ()>=z1&&q.getZ()<=z2;}
+    }
     static class Data {
+        List<Region> areas=new ArrayList<>();
+        Point corner;
         TreeMap<String,Point> places=new TreeMap<>();
         List<Point> trail=new ArrayList<>();
         Integer radius=0;Point origin;
@@ -54,7 +59,21 @@ final class Atlas {
         else Cartography.note(m,name,q);save();
     }
     static void forget(Minecraft m,String name){load(m).places.remove(name);data.stock.remove(name);Cartography.remove(m,name);save();}
+    static String area(Minecraft m,String action,BlockPos p){
+        var a=load(m);
+        if(action.equals("area_begin")){a.corner=point(p,"");save();return "已记录禁区第一角 "+p.toShortString();}
+        if(action.equals("area_undo")){
+            if(a.areas.isEmpty())throw new IllegalStateException("没有矩形禁区");
+            a.areas.removeLast();save();return "已撤销上一块矩形禁区";
+        }
+        if(a.corner==null||a.areas.size()>=32)throw new IllegalStateException("请先选择第一角，最多32块矩形禁区");
+        var c=a.corner.pos();
+        if(Math.abs(c.getX()-p.getX())>256||Math.abs(c.getZ()-p.getZ())>256)throw new IllegalStateException("禁区跨度超过256格");
+        var r=new Region(Math.min(c.getX(),p.getX()),Math.min(c.getZ(),p.getZ()),Math.max(c.getX(),p.getX()),Math.max(c.getZ(),p.getZ()));
+        a.areas.add(r);a.corner=null;save();return "已保护 "+(1+r.x2-r.x1)+"×"+(1+r.z2-r.z1)+" 格 · 全高度";
+    }
     static boolean forbidden(BlockPos q){
+        for(var region:data.areas)if(region.contains(q))return true;
         if(outside(q)||hazards.contains(q.asLong()))return true;
         for(var p:zones)if(p.distSqr(q)<=16)return true;
         return false;
@@ -68,11 +87,12 @@ final class Atlas {
         for(int i=1;i<=4;i++){
             var q=BlockPos.containing(start.add(delta.scale(i*.5)));
             if(outside(q)&&!outside(here))return true;
+            for(var r:data.areas)if(r.contains(q)&&!r.contains(here))return true;
             for(var z:zones)if(q.distSqr(z)<=16&&q.distSqr(z)<here.distSqr(z))return true;
         }
         return false;
     }
-    static boolean restricted(){return !zones.isEmpty()||data.origin!=null&&data.radius!=null&&data.radius>0;}
+    static boolean restricted(){return !data.areas.isEmpty()||!zones.isEmpty()||data.origin!=null&&data.radius!=null&&data.radius>0;}
     static int tick,warning;
     static void dangers(Minecraft m){
         if(m.player==null||m.level==null||!Sense.solo(m)||++warning%30!=0)return;

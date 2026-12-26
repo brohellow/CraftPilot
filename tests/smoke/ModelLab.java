@@ -10,6 +10,11 @@ import net.minecraft.world.phys.Vec3;
 /** Creates fixtures only in a fresh sandbox. No scripted player action, assertion, verdict or fallback. */
 final class ModelLab {
     static int age,phase,wait;
+    static BlockPos hopper;
+    static FacilityCheck.Unit ovens;
+    static java.util.UUID mobId;
+    static int startXp;
+    static java.util.concurrent.CompletableFuture<String> observation;
     static Vec3 origin;
     static int observations,moving,held;
     static boolean cancelled;
@@ -39,6 +44,34 @@ final class ModelLab {
         if(!Boolean.getBoolean("pilot.sandbox")||!m.gameDirectory.getName().startsWith("pilot-sandbox-lab-"))return;
         if(++age>18000){RunTest.done(m,"LAB closed at time limit");return;}
         if(phase==3){interrupted(m);return;}
+        if(phase==4){
+            if(Pilot.active())return;
+            if(!Pilot.status.contains("隔离观察结束")){RunTest.done(m,"LAB closed · "+Pilot.status);return;}
+            var server=m.getSingleplayerServer();
+            observation=server.submit(()->{
+                var world=server.overworld();var user=server.getPlayerList().getPlayers().getFirst();
+                if(mode.equals("lab-furnace")){
+                    var text=new StringBuilder("Q04 观察。新建隔离世界，两座独立熔炉，进料桶和燃料桶经漏斗供给，成品由下方漏斗送入各自空桶。观测约440刻。");
+                    for(int x:new int[]{-2,1}){
+                        var out=(net.minecraft.world.Container)world.getBlockEntity(ovens.point(x,0,0));
+                        int n=0;for(int i=0;i<out.getContainerSize();i++)if(out.getItem(i).is(Items.IRON_INGOT))n+=out.getItem(i).getCount();
+                        var furnace=(net.minecraft.world.Container)world.getBlockEntity(ovens.point(x,2,0));
+                        var source=(net.minecraft.world.Container)world.getBlockEntity(ovens.point(x,4,0));
+                        text.append(x<0?"左":"右").append("路初始粗铁2、煤1、成品0；结束时进料桶余料=").append(source.getItem(0).getCount())
+                            .append("，炉内余料=").append(furnace.getItem(0).getCount()).append("，炉内待输出=").append(furnace.getItem(2).getCount()).append("，成品桶铁锭=").append(n).append("。");
+                    }
+                    return text.toString();
+                }
+                var c=(net.minecraft.world.Container)world.getBlockEntity(hopper.below());int sent=0,drops=0;
+                for(int i=0;i<c.getContainerSize();i++){var v=c.getItem(i);if(v.is(Items.COBBLESTONE))sent+=v.getCount();else drops+=v.getCount();}
+                var mob=world.getEntity(mobId);
+                return "Q06 观察。独立存档，固定测试僵尸1只，收集口上投入圆石3个。输出桶圆石="+sent+"，其他掉落数量="+drops+"，靶怪存活="+(mob!=null&&mob.isAlive())+"，玩家经验增量="+(user.totalExperience-startXp)+"。判定漏斗运输和实际击杀经验是否均有产出，不评价自然刷怪率。";
+            });phase=5;return;
+        }
+        if(phase==5){
+            if(!observation.isDone())return;
+            Pilot.survive(m,true,observation.join());phase=2;return;
+        }
         if(phase==2){if(!Pilot.active())RunTest.done(m,"LAB closed · "+Pilot.status);return;}
         if(m.player==null||m.level==null||m.gui.screen()!=null||m.gui.overlay()!=null||!m.player.onGround())return;
         if(phase==0){
@@ -47,7 +80,27 @@ final class ModelLab {
             ready=server.submit(()->{
                 var level=server.overworld();var user=server.getPlayerList().getPlayers().getFirst();
                 user.teleportTo(level,base.getX()+.5,base.getY(),base.getZ()+.5,Set.of(),0f,0f,true);
-                if(mode.equals("lab-light")){
+                if(mode.equals("lab-furnace")){
+                    var q=base.south(4);var face=net.minecraft.core.Direction.SOUTH;
+                    ovens=new FacilityCheck.Unit(4,q.getX(),q.getY(),q.getZ(),face.get2DDataValue());
+                    for(int x:new int[]{-2,1}){
+                        for(int y=0;y<=4;y++)level.setBlockAndUpdate(ovens.point(x,y,0),(y==0||y==4?Blocks.BARREL:y==2?Blocks.FURNACE:Blocks.HOPPER).defaultBlockState());
+                        level.setBlockAndUpdate(ovens.point(x+1,2,0),Blocks.HOPPER.defaultBlockState().setValue(net.minecraft.world.level.block.HopperBlock.FACING,face.getCounterClockWise()));
+                        level.setBlockAndUpdate(ovens.point(x+1,3,0),Blocks.BARREL.defaultBlockState());
+                        ((net.minecraft.world.Container)level.getBlockEntity(ovens.point(x,4,0))).setItem(0,new ItemStack(Items.RAW_IRON,2));
+                        ((net.minecraft.world.Container)level.getBlockEntity(ovens.point(x+1,3,0))).setItem(0,new ItemStack(Items.COAL));
+                    }
+                }else if(mode.equals("lab-xp")){
+                    hopper=base.south(2);startXp=user.totalExperience;
+                    level.setBlockAndUpdate(hopper.below(),Blocks.BARREL.defaultBlockState());
+                    level.setBlockAndUpdate(hopper,Blocks.HOPPER.defaultBlockState());
+                    for(int dx=-2;dx<=2;dx++)for(int dz=0;dz<=4;dz++)level.setBlockAndUpdate(base.offset(dx,4,dz),Blocks.STONE.defaultBlockState());
+                    var z=net.minecraft.world.entity.EntityTypes.ZOMBIE.create(level,net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                    z.setNoAi(true);z.setPersistenceRequired();z.setPos(Vec3.atBottomCenterOf(hopper.above()));mobId=z.getUUID();level.addFreshEntity(z);
+                    user.getInventory().add(new ItemStack(Items.DIAMOND_SWORD));
+                    var probe=new ItemEntity(level,hopper.getX()+.5,hopper.getY()+1.1,hopper.getZ()+.5,new ItemStack(Items.COBBLESTONE,3));
+                    probe.setDeltaMovement(Vec3.ZERO);level.addFreshEntity(probe);
+                }else if(mode.equals("lab-light")){
                     for(int x=-16;x<=16;x++)for(int z=-16;z<=16;z++)level.setBlockAndUpdate(base.offset(x,4,z),Blocks.STONE.defaultBlockState());
                     for(int i=0;i<5;i++)level.setBlockAndUpdate(base.east(3+i),Blocks.IRON_ORE.defaultBlockState());
                     for(int z:new int[]{-6,-2,2,6}){
@@ -74,6 +127,10 @@ final class ModelLab {
         }
         if(!ready.isDone()||wait-->0)return;
         if(ready.isCompletedExceptionally()||!RunAdvisor.available(Pilot.brain)){RunTest.done(m,"LAB missing setup or selected model");return;}
+        if(mode.equals("lab-furnace")){Pilot.survive(m,true,"Q04 采样。检查已投入粗铁和煤炭的两座熔炉。");phase=4;return;}
+        if(mode.equals("lab-xp")){
+            Pilot.survive(m,true,"Q06 采样。由模型选择是否击杀收集口上方的固定测试僵尸，观察漏斗与经验收取。");phase=4;return;
+        }
         if(mode.equals("lab-fault")){
             Control.cfg.calls=1;wait=0;phase=3;Pilot.survive(m,true,"T03 断流触发，当前只记录请求，不执行游戏动作");return;
         }

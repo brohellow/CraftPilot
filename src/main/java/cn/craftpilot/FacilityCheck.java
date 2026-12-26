@@ -55,6 +55,7 @@ final class FacilityCheck implements RunStep {
             else if(!lit&&c.getItem(1).isEmpty())issue="缺燃料";
             else if(!lit)issue="未点燃，检查配方和燃料";
         }
+        if(block==HOPPER&&state.hasProperty(HopperBlock.ENABLED)&&!state.getValue(HopperBlock.ENABLED)&&!label.contains("过滤"))issue="红石锁定";
         if(block==HOPPER&&label.contains("过滤")){
             var target=c.getItem(0);boolean ok=target.getMaxStackSize()==64&&target.getCount()>=41;
             for(int i=1;i<5;i++)ok&=c.getItem(i).getCount()==1&&c.getItem(i).getMaxStackSize()==64&&!net.minecraft.world.item.ItemStack.isSameItemSameComponents(c.getItem(i),target);
@@ -69,6 +70,9 @@ final class FacilityCheck implements RunStep {
             case 4->{for(int x:new int[]{-2,1}){
                 String k=x<0?"左":"右";
                 port(w,unit.point(x,4,0),BARREL,k+"进料",out);port(w,unit.point(x+1,3,0),BARREL,k+"燃料",out);
+                port(w,unit.point(x,3,0),HOPPER,k+"进料漏斗",out);
+                port(w,unit.point(x+1,2,0),HOPPER,k+"燃料漏斗",out);
+                port(w,unit.point(x,1,0),HOPPER,k+"输出漏斗",out);
                 port(w,unit.point(x,2,0),FURNACE,k+"炉",out);port(w,unit.point(x,0,0),BARREL,k+"出料",out);
             }}
             case 5,8->{port(w,unit.point(0,0,0),BARREL,"出料",out);port(w,unit.point(0,1,0),HOPPER,"收集",out);}
@@ -81,7 +85,7 @@ final class FacilityCheck implements RunStep {
         return List.copyOf(out);
     }
     public boolean tick(Minecraft m){
-        if(++tick>400||!Sense.solo(m)||m.player.blockPosition().distSqr(unit.point(0,0,0))>32*32||!world.equals(Journal.world(m))||Combat.threat(m))
+        if(++tick>700||!Sense.solo(m)||m.player.blockPosition().distSqr(unit.point(0,0,0))>32*32||!world.equals(Journal.world(m))||Combat.threat(m))
             throw new IllegalStateException("巡检只在登记设施周围 32 格内进行");
         if(task!=null){
             if(!task.isDone())return false;
@@ -92,12 +96,23 @@ final class FacilityCheck implements RunStep {
                 var r=values.get(i);int delta=r.items()-first.get(i).items();
                 report.add(r.port()+" "+r.items()+" 件 ("+(delta>0?"+":"")+delta+")"+(r.slots()>0?" 空格 "+r.empty():"")+(r.lit()?" 工作中":"")+" "+r.issue());
             }
+            if(unit.kind()==4){
+                for(int i:new int[]{6,13}){
+                    int count=values.get(i).items()-first.get(i).items();
+                    report.add(values.get(i).port()+"净增 "+count+" 件 · 观测 "+(tick-1)+" 刻");
+                }
+            }
+            if(unit.kind()==5){
+                var bin=values.get(0);var funnel=values.get(1);
+                if(bin.slots()==0||bin.empty()==0||funnel.empty()==0||values.getLast().items()>0)
+                    report.addFirst("收集通道有堆积风险，请先清空出料并核对周围掉落");
+            }
             if(Pilot.job!=null)Pilot.job.event("facilitySample",report);
             Journal.save(Journal.project(world).resolve("facility-check.json"),report);
             sample++;status="巡检 "+sample+"/5 · "+values.stream().filter(v->!v.issue().isBlank()).map(v->v.port()+" "+v.issue()).findFirst().orElse("可在设施页查看明细");
             return sample>=5;
         }
-        if(tick%40!=1)return false;
+        if(tick%(unit.kind()==4?110:40)!=1)return false;
         var server=m.getSingleplayerServer();var dim=m.level.dimension();var id=m.player.getUUID();
         task=server.submit(()->{
             var w=server.getLevel(dim);var p=server.getPlayerList().getPlayer(id);

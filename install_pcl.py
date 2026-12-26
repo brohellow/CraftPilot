@@ -31,7 +31,7 @@ for d in ['PCL','config','mods']:(target/d).mkdir()
 (target/'PCL'/'Setup.ini').write_text('VersionArgumentIndieV2:True\n','utf8')
 (target/(name+'.json')).write_text(json.dumps(config,ensure_ascii=False,indent=2),'utf8')
 shutil.copyfile(client,target/(name+'.jar'))
-mod=root/'dist'/'CraftPilot-0.7.2+26.2.jar'
+mod=root/'dist'/'CraftPilot-0.7.3+26.2.jar'
 shutil.copy2(mod,target/'mods'/mod.name)
 shutil.copy2(engine,target/'mods'/engine.name)
 (target/'config'/'craftpilot.json').write_text(json.dumps(dict(endpoint='http://127.0.0.1:11434/api/chat',model='qwen3:8b',keyEnv='CRAFTPILOT_API_KEY',maxSteps=16),indent=2),'utf8')

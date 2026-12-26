@@ -10,6 +10,8 @@ public interface MachineAdapter {
     String blockId();
     Set<String> operations();
     Session open(Minecraft client, BlockPos position,String operation);
+    /** A provider can require different counters for each action, e.g. energy_before and energy_after. */
+    default Set<String> requiredEvidence(String operation){return Set.of();}
     interface Session {
         /** One client tick. Return true when finished. */
         boolean advance();

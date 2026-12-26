@@ -249,7 +249,8 @@ final class Dashboard extends PilotScreen {
             row(0,"支路长度 "+cfg.mineLength+" 格",()->{cfg.mineLength=switch(cfg.mineLength){case 4->8;case 8->12;case 12->16;default->4;};Control.save();refresh();});
             row(1,"距矿口最大距离 "+cfg.mineRadius+" 格",()->{cfg.mineRadius=switch(cfg.mineRadius){case 32->64;case 64->96;case 96->128;default->32;};Control.save();refresh();});
             row(2,"采矿方式 · "+List.of("自动","天然洞穴","阶梯","水平分支").get(cfg.mineMode),()->{cfg.mineMode=(cfg.mineMode+1)%4;Control.save();refresh();});
-            row(3,"返回操控与安全",()->open(2));note="适用于资源采矿，返程不受支路长度限制";
+            row(3,"矿口补给箱自动续采 · "+(cfg.mineSupply?"已授权":"关闭"),()->{cfg.mineSupply=!cfg.mineSupply;Control.save();refresh();});
+            row(4,"返回操控与安全",()->open(2));note="登记矿口旁的「补给箱」，允许取火把、面包及普通镐";
         }
         case 27->{
             if(report==null)report=Reports.recentCalls();
@@ -333,7 +334,7 @@ final class Dashboard extends PilotScreen {
             row(5,"沿原路退回 · 最多 12 个已复核路标",()->Recovery.retrace(minecraft));
             note="仅核对落脚点，途中仍会检查障碍和威胁";
         }
-        case 21->{lines=Integration.versions();pages(lines.size(),9);note="支持 Java 25 · Minecraft 26.2 · 可选 Cheesecake 0.6.0";}
+        case 21->{btn(95,184,94,"读取地图扩展",()->note="已导入 "+Integration.externalMap(minecraft)+" 个路标");lines=Integration.versions();pages(lines.size(),9);note="支持 Java 25 · Minecraft 26.2 · 可选 Cheesecake 0.6.0";}
         case 20->{
             var f=input("每次最高费用  总预算");
             btn(188,23,100,"设为本轮上限",()->{

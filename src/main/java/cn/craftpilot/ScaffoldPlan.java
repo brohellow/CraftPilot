@@ -10,6 +10,7 @@ import static cn.craftpilot.SurvivalHands.*;
 /** A low, freestanding staircase. Build from the previous tread and descend before removing any support. */
 final class ScaffoldPlan implements RunStep {
     private final List<BlockPos> feet;
+    private final List<Integer> depths;
     private final Site site;
     private final ConstructionLedger ledger;
     private int step,wait,ticks,breaking;
@@ -18,33 +19,38 @@ final class ScaffoldPlan implements RunStep {
     private boolean ascending=true,cleaning;
     private Navigator nav;
     private String message="准备临时支撑";
-    private ScaffoldPlan(Minecraft m,Site site,List<BlockPos> feet){
+    private ScaffoldPlan(Minecraft m,Site site,List<BlockPos> feet,List<Integer> depths){
+        this.depths=List.copyOf(depths);
         this.feet=feet;this.site=site;
         ledger=ConstructionLedger.of(m.getSingleplayerServer().getLevel(m.level.dimension()));
     }
     static ScaffoldPlan plan(Minecraft m,Site site,BlockPos goal){
         int rise=goal.getY()-site.origin.getY()-2;
-        if(rise<1||rise>6)return null;
+        if(rise<1||rise>12)return null;
         var grid=new Navigator.Terrain(m.level);
         for(var direction:Direction.Plane.HORIZONTAL){
             var end=goal.relative(direction,2).below(2);
             var base=end.relative(direction,rise).below(rise);if(!grid.stand(base)||site.planned.contains(base))continue;
             var route=new ArrayList<BlockPos>();route.add(base);
+            var depths=new ArrayList<Integer>();depths.add(0);
             int need=0;
             for(int i=1;i<=rise;i++){
                 var tread=base.relative(direction.getOpposite(),i).above(i);
-                var bottom=tread.below(i);
-                if(!grid.stand(bottom)||!m.level.getBlockState(bottom.below()).isFaceSturdy(m.level,bottom.below(),Direction.UP))break;
+                int depth=0;
+                while(depth<3&&m.level.getBlockState(tread.below(depth+1)).isAir())depth++;
+                var bottom=tread.below(depth);
+                if(!grid.stand(bottom)||!m.level.getBlockState(bottom.below()).isFaceSturdy(m.level,bottom.below(),Direction.UP)
+                    ||m.level.getBlockState(bottom.below()).hasBlockEntity()||Atlas.forbidden(bottom.below()))break;
                 boolean ok=true;
-                for(int h=0;h<i+2;h++){
+                for(int h=0;h<depth+3;h++){
                     var q=bottom.above(h);
                     if(!m.level.isLoaded(q)||!m.level.getWorldBorder().isWithinBounds(q)||!m.level.getBlockState(q).isAir()
                         ||site.planned.contains(q)||Atlas.forbidden(q)||!m.level.getEntities(m.player,new AABB(q),e->e.isAlive()).isEmpty()){ok=false;break;}
                 }
                 if(!ok)break;
-                need+=i;route.add(tread);
+                need+=depth;route.add(tread);depths.add(depth);
             }
-            if(route.size()==rise+1&&need<=Workshop.usable(m,"dirt"))return new ScaffoldPlan(m,site,route);
+            if(route.size()==rise+1&&need<=Workshop.usable(m,"dirt"))return new ScaffoldPlan(m,site,route,depths);
         }
         return null;
     }
@@ -55,7 +61,11 @@ final class ScaffoldPlan implements RunStep {
     public void cancel(Minecraft m){
         if(nav!=null)nav.cancel(m);
         if(breaking>0&&m.gameMode!=null)m.gameMode.stopDestroyBlock();
-        if(pending!=null&&!ledger.owns(site.data.id(),pending,Blocks.DIRT.defaultBlockState()))ledger.discard(site.data.id(),pending);
+        if(pending!=null){
+            if(ledger.owns(site.data.id(),pending,Blocks.DIRT.defaultBlockState()))site.temporary.add(pending);
+            else ledger.discard(site.data.id(),pending);
+        }
+        if(!site.temporary.isEmpty()&&Pilot.job!=null)Pilot.job.event("reservedScaffold",site.temporary.stream().map(BlockPos::toShortString).toList());
     }
     private boolean reach(Minecraft m,BlockPos q){
         if(nav==null)nav=new Navigator(q,0);
@@ -74,7 +84,7 @@ final class ScaffoldPlan implements RunStep {
             if(ready())return true;
             if(step==0){if(reach(m,feet.getFirst()))step++;return false;}
             var point=feet.get(step);
-            for(int j=step;j>0;j--){
+            for(int j=depths.get(step);j>0;j--){
                 var v=point.below(j);var state=m.level.getBlockState(v);
                 if(site.temporary.contains(v)&&ledger.owns(site.data.id(),v,state))continue;
                 if(!state.isAir()||Atlas.forbidden(v)||site.planned.contains(v)||m.player.getBoundingBox().intersects(new AABB(v))
@@ -95,7 +105,7 @@ final class ScaffoldPlan implements RunStep {
             return false;
         }
         var tread=feet.get(step);
-        for(int j=1;j<=step;j++){
+        for(int j=1;j<=depths.get(step);j++){
             var v=tread.below(j);if(!site.temporary.contains(v))continue;
             var state=m.level.getBlockState(v);
             if(state.isAir()){site.temporary.remove(v);m.gameMode.stopDestroyBlock();breaking=0;continue;}

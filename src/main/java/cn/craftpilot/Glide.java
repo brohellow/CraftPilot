@@ -10,7 +10,9 @@ import java.util.*;
 
 /** Flight inside the loaded corridor. Ground launch requires an open runway, safe reserve and two landing areas. */
 final class Glide implements RunStep {
-    final BlockPos dest;
+    final BlockPos goal;
+    BlockPos dest;
+    int legs,stopover,routeChecks;
     BlockPos alternate,target,launch;
     int age,last=-100,phase,airborne,pads,launchTicks;
     int initialRockets;
@@ -19,10 +21,37 @@ final class Glide implements RunStep {
     boolean launched;
     final List<BlockPos> candidates=new ArrayList<>();
     Glide(Directive d){
-        dest=new BlockPos(d.x(),d.y(),d.z());
+        goal=dest=new BlockPos(d.x(),d.y(),d.z());
+        candidates();
+    }
+    private void candidates(){
+        candidates.clear();
         for(int r:new int[]{8,12,16})for(int x=-r;x<=r;x+=r)for(int z=-r;z<=r;z+=r)if(x!=0||z!=0)candidates.add(dest.offset(x,0,z));
     }
-    public String status(){return info;}
+    public String status(){return legs==0?info:"中继 "+legs+" · "+info;}
+    private boolean nextLeg(Minecraft m){
+        var p=m.player;var delta=Vec3.atBottomCenterOf(goal).subtract(p.position());
+        double range=delta.horizontalDistance();
+        if(range>1024||legs>=12)throw new IllegalStateException("超出 1024 格或 12 段飞行预算");
+        if(range<=224&&m.level.isLoaded(goal)){dest=goal;candidates();return true;}
+        if(!p.onGround()||range<108)throw new IllegalStateException("没有已加载的中继着陆区，停止起飞");
+        int reserve=(int)Math.ceil(range/52.0)+2;
+        if(!rockets(m,reserve))throw new IllegalStateException("分段飞行需携带至少 "+reserve+" 枚烟花");
+        long start=System.nanoTime(),deadline=Perf.slice();
+        for(int i=0;i<8&&routeChecks<105;i++){
+            int n=routeChecks++,drift=(n%7+1)/2*(n%2==0?-1:1);
+            double distance=Math.min(range-52,160-(n/7%5)*20);
+            var mid=p.position().add(delta.scale(distance/range));
+            var q=BlockPos.containing(mid.x+delta.z/range*drift*4,p.getY()+new int[]{0,1,-1}[n/35],mid.z-delta.x/range*drift*4);
+            if(pad(m,q)&&corridor(m,Vec3.atBottomCenterOf(q))){
+                dest=q;candidates();return true;
+            }
+            if(Perf.expired(deadline))break;
+        }
+        Perf.record(m,"flight-leg",start,routeChecks);
+        if(routeChecks>=105)throw new IllegalStateException("没有可核实的中继点，保留当前落点");
+        info="核实已加载的中继点 "+routeChecks+"/105";return false;
+    }
     public void cancel(Minecraft m){m.options.keyJump.setDown(false);m.options.keyUp.setDown(false);}
     boolean pad(Minecraft m,BlockPos q){
         if(!m.level.isLoaded(q)||!terrain.stand(q))return false;
@@ -60,18 +89,25 @@ final class Glide implements RunStep {
     }
     public boolean tick(Minecraft m){
         var p=m.player;
-        if(++age>1500||p.isInLava()||p.isInWater()||p.isPassenger()||p.isCreative()||Combat.threat(m))throw new IllegalStateException("滑翔条件已变化，请接管");
+        if(++age>18000||p.isInLava()||p.isInWater()||p.isPassenger()||p.isCreative()||Combat.threat(m))throw new IllegalStateException("滑翔条件已变化，请接管");
         if(terrain==null)terrain=new Navigator.Terrain(m.level);
+        if(stopover>0){stopover--;return false;}
         if(launched&&p.onGround()){
             cancel(m);
             if(target.distSqr(p.blockPosition())>36||!terrain.stand(p.blockPosition()))throw new IllegalStateException("偏离着陆点，请核对位置");
-            info=target.equals(dest)?"已安全着陆":"已在备用点着陆";Atlas.mark(m,"滑翔落点",p.blockPosition(),false);return true;
+            Atlas.mark(m,"滑翔落点",p.blockPosition(),false);
+            if(!target.equals(dest))throw new IllegalStateException("已安全备降，未到原目的地");
+            if(dest.equals(goal)){info="已安全着陆";return true;}
+            Atlas.mark(m,"滑翔中继"+(++legs),p.blockPosition(),false);
+            launch=target=alternate=null;phase=launchTicks=pads=routeChecks=airborne=0;launched=false;stopover=15;
+            info="复核下一段起飞条件";return false;
         }
         var wings=p.getItemBySlot(EquipmentSlot.CHEST);
         if(!SurvivalHands.item(wings).equals("elytra")||wings.getMaxDamage()-wings.getDamageValue()<20)
             throw new IllegalStateException("请穿戴耐久充足的鞘翅");
         if(phase==0){
             if(launch==null){
+                if(!nextLeg(m))return false;
                 launch=p.blockPosition().immutable();
                 if(!p.onGround()&&!p.isFallFlying())throw new IllegalStateException("需地面站稳或已进入滑翔状态");
                 double flight=Vec3.atBottomCenterOf(dest).subtract(p.position()).horizontalDistance();
@@ -88,6 +124,7 @@ final class Glide implements RunStep {
             }
             Perf.record(m,"landing",begin,pads);
             if(alternate==null){if(pads<candidates.size())return false;throw new IllegalStateException("未确认备用着陆点");}
+            if(!rockets(m,initialRockets)||!pad(m,dest)||!pad(m,alternate)||!corridor(m,Vec3.atBottomCenterOf(dest)))throw new IllegalStateException("主降落区、备用区或烟花数量变化");
             target=dest;phase=p.isFallFlying()?2:1;
             if(phase==1){
                 var vector=Vec3.atBottomCenterOf(dest).subtract(p.position());var axis=new Vec3(vector.x,0,vector.z).normalize();

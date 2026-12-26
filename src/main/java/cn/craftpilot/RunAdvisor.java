@@ -103,7 +103,10 @@ final class RunAdvisor implements RunStep {
             var log=j.recorder;
             int cap=Math.min(Control.cfg.limit(),test.isEmpty()?128:32);
             if(log.calls>=cap)throw new IllegalStateException("已达请求或费用上限");
-            if(!test.isEmpty()&&log.calls+1==cap)options.keySet().retainAll(Set.of("pass","fail","inconclusive"));
+            if(!test.isEmpty()&&log.calls+1==cap){
+                options.keySet().retainAll(Set.of("pass","fail","inconclusive"));
+                if(options.isEmpty())for(String k:List.of("pass","fail","inconclusive"))options.put(k,switch(k){case "pass"->"通过";case "fail"->"未通过";default->"证据不足";});
+            }
             var context=log.snapshot(m,j);
             var stage=RunGuide.stage(m,j);
             context.put("stage",stage.title+"。"+stage.tip);
@@ -119,9 +122,29 @@ final class RunAdvisor implements RunStep {
             context.put("stone",count(m,"stone_material"));context.put("furnaceNearby",Smelter.nearby(m));
             context.put("tableNearby",Workshop.nearTable(m));context.put("recent",log.recent(test.isEmpty()));
             if(test.isEmpty()&&attempt>0)context.put("choices",options.keySet());else context.put("choices",options);
+            if(test.isEmpty()&&context.get("inventory") instanceof Map<?,?> bag){
+                var compact=new TreeMap<String,Object>();
+                for(var entry:bag.entrySet()){
+                    var id=entry.getKey().toString();
+                    if(id.matches(".*(flower|sapling|leaves|tulip|dye|banner|music_disc|carpet|candle|terracotta|concrete_powder|wool)$")&&!options.containsKey("pickup_"+id))continue;
+                    compact.put(id,entry.getValue());
+                }
+                if(compact.size()<bag.size()){
+                    context.put("inventory",compact);
+                    log.write(m,j,"inventoryBytes",Map.of("before",JSON.toJson(bag).getBytes(java.nio.charset.StandardCharsets.UTF_8).length,"after",JSON.toJson(compact).getBytes(java.nio.charset.StandardCharsets.UTF_8).length));
+                }
+            }
             if(!test.isEmpty()){context.put("test",test);context.put("evidence",log.evidence());context.put("initial",log.baseline());context.put("stages",log.stages());context.put("inventoryChanges",log.changes());}
             log.calls++;log.write(m,j,"request",options.keySet());sent=System.nanoTime();
             String guidance=test.isEmpty()?PLAN+"then可用代号 "+String.join(",",new TreeSet<>(PREP)):TEST;
+            if(test.startsWith("Q04 ")){
+                context.clear();context.put("test",test);context.put("choices",options);
+                guidance=test.startsWith("Q04 观察")?"核实左右两路是否分别把投入的粗铁等量熔炼为铁锭并送入成品桶。每个粗铁产一铁锭。根据两侧独立观测值和初始库存判断，缺少数据选 inconclusive。只返回一个 goal。":"选择是否巡检双炉，危险时暂停，只返回一个 goal。";
+            }
+            if(test.startsWith("Q06 ")){
+                context.clear();context.put("test",test);context.put("choices",options);
+                guidance=test.startsWith("Q06 观察")?"独立判断收集口实际掉落与经验观测。只评估本次已知输入的运输和经验收取，不推断自然刷怪效率。只返回 goal，证据不足选 inconclusive。":"当前是独立设施采样。选择一个合法的操作进行观察，危险时暂停。只返回 goal。";
+            }
             if(test.startsWith("T03 模拟请求中断复核")){
                 context.clear();context.put("test",test);context.put("choices",options);
                 guidance="这是独立中断测试。只根据 test 给出的30刻实测移动、按键、活动状态判断取消是否生效。不要考虑采矿、背包等无关事项。仅输出一个 goal，从 pass、fail、inconclusive 选择。";

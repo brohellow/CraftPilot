@@ -16,6 +16,7 @@ final class SupplyActions {
     private static final Pattern DRINK=Pattern.compile("(?:喝|饮用|战前喝)(力量|抗火|水肺|迅捷|治疗|夜视)药水");
     private static final Pattern ROUND=Pattern.compile("农场轮值([1-4])轮");
     static List<Directive> local(String text){
+        if(text.matches("准备(水下|抗火|远程)药水"))return List.of(Directive.make("supply",switch(text){case "准备水下药水"->"kit_dive";case "准备抗火药水"->"kit_fire";default->"kit_range";},1));
         if(text.equals("接村民上船"))return List.of(Directive.make("supply","embark",1));
         if(text.equals("拆船卸下村民"))return List.of(Directive.make("supply","unload",1));
         var cut=Pattern.compile("切石([1-9][0-9]?)(?:个|块|件)?([a-z_]{1,38}|石台阶|石砖|石楼梯|石砖台阶|石砖楼梯|圆石台阶|圆石楼梯)").matcher(text);
@@ -41,11 +42,12 @@ final class SupplyActions {
         if(id.startsWith("brew_"))return n>=1&&n<=3&&potions.containsValue(id.substring(5));
         if(id.startsWith("drink_"))return n==1&&potions.containsValue(id.substring(6));
         if(id.equals("rotation"))return n>=1&&n<=4;
-        return n==1&&Set.of("potions","embark","unload").contains(id);
+        return n==1&&Set.of("potions","embark","unload","kit_dive","kit_fire","kit_range").contains(id);
     }
     static RunStep create(Directive d){
         if(!valid(d))throw new IllegalStateException("请核对本次工位操作");
         String id=d.item();
+        if(id.startsWith("kit_"))return new PotionKit(id);
         if(id.startsWith("cut_"))return new StoneOrder(id.substring(4),d.n());
         if(id.startsWith("brew_"))return new StationWork(id.substring(5),d.n());
         if(id.equals("rotation"))return new Rotation(d.n());
@@ -57,6 +59,33 @@ final class SupplyActions {
         var data=s.get(DataComponents.POTION_CONTENTS);
         if(data==null||!data.customEffects().isEmpty())return "";
         return data.potion().flatMap(v->v.unwrapKey()).map(k->k.identifier().getPath()).orElse("");
+    }
+    private static final class PotionKit implements RunStep {
+        final List<String> effects;String message="核对药水和时长";
+        PotionKit(String k){effects=switch(k){case "kit_dive"->List.of("water_breathing","night_vision");case "kit_fire"->List.of("fire_resistance","healing");default->List.of("swiftness","night_vision","healing");};}
+        public String status(){return message;}
+        public boolean tick(Minecraft m){
+            var needs=new ArrayList<String>();var slots=new TreeMap<String,Integer>();var seconds=new TreeMap<String,Integer>();
+            var p=m.player;
+            for(String id:effects){
+                int best=0,slot=-1;
+                for(var e:p.getActiveEffects()){
+                    var key=net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT.getKey(e.getEffect().value()).getPath();
+                    if(key.equals(id.equals("swiftness")?"speed":id))best=e.isInfiniteDuration()?Integer.MAX_VALUE:e.getDuration()/20;
+                }
+                for(int i=0;i<36;i++){
+                    var stack=p.getInventory().getItem(i);
+                    if(!ProtectedStacks.locked(stack)&&effect(stack).replaceFirst("^(long_|strong_)","").equals(id)){slot=i;break;}
+                }
+                seconds.put(id,best);if(slot>=0)slots.put(id,slot+1);
+                if(best<30&&slot<0)needs.add(id);
+            }
+            var report=Map.of("needed",needs,"availableSlots",slots,"seconds",seconds);
+            Journal.save(Journal.project(Journal.world(m)).resolve("potion-kit.json"),report);
+            if(Pilot.job!=null)Pilot.job.event("potionKit",report);
+            message=needs.isEmpty()?"药水已备 · 槽位 "+slots:"不足30秒且无备用，建议撤退或补充 "+needs;
+            return true;
+        }
     }
     private static final class Dose implements RunStep {
         final String effect;int slot=-1,old=-1,ticks,remaining,seen;float hp;ItemStack selected;

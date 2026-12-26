@@ -101,7 +101,7 @@ final class Mission {
         if((rules.g.startsWith("如果")||rules.g.startsWith("当")&&rules.g.contains("则"))&&condition==null)
             throw new IllegalStateException("条件无法核对，请使用“如果火把少于8支就合成16支火把”格式");
         var local=Directive.local(g);
-        if(local.size()==1&&local.getFirst().op().equals("point"))point=local.getFirst().item().equals("elytra")?new ShipRecovery(m):new PointAction(m,local.getFirst().item());
+        if(local.size()==1&&local.getFirst().op().equals("point"))point=local.getFirst().item().equals("elytra")?new ShipRecovery(m,g.contains("搜索末地船")):new PointAction(m,local.getFirst().item());
         for(var d:Directive.local(g))if(d.op().equals("pickup")||d.op().equals("gather"))rules.initial.put(d.item(),Workshop.count(m,d.item()));Atlas.load(m);world=Journal.world(m);level=m.level;hp=m.player.getHealth();anchor=m.player.blockPosition().immutable();facing=m.player.getDirection();
     }
     private Path path(){return Journal.project(world).resolve("task.json");}
@@ -155,7 +155,7 @@ final class Mission {
             var save=JSON.fromJson(Files.readString(path),Save.class);
             if(save.complete || save.plan==null || save.plan.isEmpty() || save.index<0 || save.index>=save.plan.size())
                 throw new IllegalStateException("此世界没有待续任务");
-            if(Set.of("point","feed","farm","fish","milk","shear","trade","fleet","supply","sortbox","station","care","gear","village","earn","rotation","machine").contains(save.plan.get(save.index).op())||
+            if(save.plan.get(save.index).op().equals("target")||save.plan.get(save.index).item().equals("box_recover")||Set.of("point","feed","farm","fish","milk","shear","trade","fleet","supply","sortbox","station","care","gear","village","earn","rotation","machine").contains(save.plan.get(save.index).op())||
                 save.transfer==null&&Set.of("deposit","take").contains(save.plan.get(save.index).op()))
                 throw new IllegalStateException("请核对数量后重新发起该操作，避免重复执行");
             var job=new Mission(m,save.goal);
@@ -208,14 +208,26 @@ final class Mission {
         if(commands.size()==1&&commands.getFirst().op().equals("ride"))outgoing="按用户指定的交通工具前往用户指定坐标，请用 user_ride";
         ctx.put("task",outgoing);ctx.put("reserved",rules.keep);ctx.put("noDig",rules.noDig);ctx.put("forbidden",rules.bans);ctx.put("state",state);
         ctx.put("vitals",Vitals.snapshot(m));
-        var shortages=commands.stream().anyMatch(d->d.op().equals("craft"))?Workshop.order(m,commands):Map.of();
+        Map<String,Integer> shortages=commands.stream().anyMatch(d->d.op().equals("craft"))?Workshop.order(m,commands):Map.of();
+        if(!commands.isEmpty()&&commands.stream().allMatch(d->Set.of("walk","waypoint","home","craft","pickup","equip","point").contains(d.op()))){
+            var bag=state.getAsJsonObject("inventoryTotals");
+            int before=bag.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            var relevant=new HashSet<String>();commands.forEach(d->relevant.add(d.item()));relevant.addAll(shortages.keySet());
+            boolean crafting=commands.stream().anyMatch(d->d.op().equals("craft"));
+            if(!crafting)bag.keySet().removeIf(k->{
+                var id=k.replaceFirst("^minecraft:","");
+                return !relevant.contains(id)&&!relevant.contains(ProtectedStacks.group(id))&&!id.matches(".*(sword|pickaxe|boots|shield|bow|arrow|bucket|torch|bread|cooked_.*|apple|carrot|totem_of_undying)");
+            });
+            int after=bag.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            event("inventoryBytes",Map.of("before",before,"after",after,"saved",before-after));
+        }
         if(!shortages.isEmpty()){
             ctx.put("missing",shortages);
             var stock=Atlas.load(m);var suggestions=new TreeMap<String,Integer>();
             stock.stock.forEach((name,items)->{
                 var source=stock.places.get("出货箱");var pos=stock.places.get(name);
                 if(source==null||pos==null||!source.pos().equals(pos.pos())||!m.level.isLoaded(pos.pos())||!Pilot.block(m,pos.pos()).equals(pos.block()))return;
-                for(var id:shortages.keySet())if(items.containsKey(id))suggestions.merge(id.toString(),items.get(id),Integer::sum);
+                OrderSupply.allocation(shortages,items).forEach((id,n)->suggestions.merge(id,n,Math::max));
             });
             if(!suggestions.isEmpty())ctx.put("registeredSourceSnapshotNeedsRecheck",suggestions);
         }
@@ -249,6 +261,8 @@ final class Mission {
         var condition=Intent.conditional(rules.g);
         if(!condition.isEmpty()&&!directives.equals(condition))throw new IllegalStateException("执行计划偏离了补给条件");
         var exact=Directive.local(goal);
+        if(exact.size()==1&&exact.getFirst().op().equals("craft")&&exact.getFirst().item().matches("(diamond|golden|netherite)_.*")&&!exact.equals(directives))
+            throw new IllegalStateException("贵重物品必须与原指令的种类和数量一致");
         if(exact.size()==1&&Set.of("point","station","target","gear","trade","haul","sortbox","care","ride","fleet","survey","home","offers","village","earn").contains(exact.getFirst().op())&&!exact.equals(directives))
             throw new IllegalStateException("模型计划与点名操作不一致");
         if((goal.startsWith("订单")||goal.startsWith("批量制作"))&&directives.stream().anyMatch(d->!d.op().equals("craft")||Directive.local(goal).stream().noneMatch(w->w.equals(d))))throw new IllegalStateException("订单内容已改变，请重新确认");
@@ -257,7 +271,7 @@ final class Mission {
             event("order",Workshop.order(Minecraft.getInstance(),directives));
         }
         plan=List.copyOf(directives);showPreview=Control.takePreview()||Control.cfg.preview||directives.stream().anyMatch(d->
-            d.op().equals("point")&&d.item().equals("elytra")||d.op().equals("survey")&&d.item().equals("seal")||
+            d.op().equals("target")&&Set.of("box_recover","area_undo","area_end").contains(d.item())||d.op().equals("point")&&d.item().equals("elytra")||d.op().equals("survey")&&d.item().equals("seal")||
             d.op().equals("act")&&d.item().equals("sleep")||
             d.op().equals("craft")&&d.item().matches(".*(diamond|netherite|golden|ancient_debris).*")&&!goal.matches(".*(钻石|下界合金|金|diamond|netherite|golden).*"));event("plan",plan);
     }

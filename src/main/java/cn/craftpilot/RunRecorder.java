@@ -13,12 +13,16 @@ final class RunRecorder {
     private final String model;
     private String lastStage="";
     private final List<String> stages=new ArrayList<>();
+    private final List<Object> milestones=new ArrayList<>();
     void stage(Minecraft m,Journey j,String name){
         if(name.equals(lastStage))return;
-        lastStage=name;stages.add(name);if(stages.size()>40)stages.removeFirst();
-        write(m,j,"stage",Map.of("name",name,"baseline",stages.size()==1));
+        lastStage=name;stages.add(name);if(stages.size()>40)stages.remove(1);
+        var evidence=Map.of("name",name,"baseline",milestones.isEmpty(),"tick",j.ticks,"dimension",m.level==null?"unknown":m.level.dimension().identifier().toString(),"inventory",snapshot(m,j).getOrDefault("inventory",Map.of()));
+        if(milestones.size()>=32)milestones.remove(1);
+        milestones.add(evidence);
+        write(m,j,"stage",evidence);
     }
-    Object stages(){return List.copyOf(stages);}
+    Object stages(){return milestones.size()<2?List.copyOf(milestones):List.of(milestones.getFirst(),milestones.getLast());}
     private final int initialTorches;
     private final Deque<Map<String,Object>> history=new ArrayDeque<>();
     private final Map<String,Object> initial;
@@ -64,6 +68,7 @@ final class RunRecorder {
     @SuppressWarnings("unchecked")
     void write(Minecraft m,Journey j,String type,Object detail){
         var row=snapshot(m,j);
+        if(type.equals("stop")&&j.finished&&!"DONE".equals(lastStage))stage(m,j,"DONE");
         if(type.equals("stop")&&!objective.isEmpty()&&verdict.equals("unjudged"))row.put("verdict","unjudged");
         if(row.containsKey("inventory")&&Set.of("start","action","result","failure","interrupted","stop","transition").contains(type)){
             var bag=(Map<String,Integer>)row.get("inventory");
@@ -99,7 +104,7 @@ final class RunRecorder {
             summary.put("scene",scene);summary.put("case",objective.split(" ")[0].matches("[A-T][0-9]{2}")?objective.split(" ")[0]:"自定");
             summary.put("time",Instant.now().toString());summary.put("model",model);summary.put("version",Control.VERSION);summary.put("verdict",verdict);
             summary.put("elapsedMs",(System.nanoTime()-start)/1000000);summary.put("calls",calls);summary.put("tries",tries);
-            summary.put("assistantTicks",Perf.frames());summary.put("got",got);summary.put("nodes",nodes);summary.put("stuck",stuck);summary.put("file",file.getFileName().toString());
+            summary.put("initialStage",stages.isEmpty()?"":stages.getFirst());summary.put("stageCount",milestones.size());summary.put("assistantTicks",Perf.frames());summary.put("got",got);summary.put("nodes",nodes);summary.put("stuck",stuck);summary.put("file",file.getFileName().toString());
             Journal.append(Reports.dir.resolve("comparisons.jsonl"),JSON.toJson(summary));
         }
         row.put("type",type);row.put("detail",detail);row.put("phase",j.phase);

@@ -24,7 +24,7 @@ final class FieldSkills {
             case "target"->n==1&&TargetWork.names.containsValue(id);
             case "machine"->n==1&&id.matches("[a-z0-9_]{1,18}__[a-z0-9_]{1,18}");
             case "rotation"->n==1&&id.equals("farm");
-            case "village"->n==1&&Set.of("cure","defense","books").contains(id);
+            case "village"->n==1&&(Set.of("cure","weaken","defense","books").contains(id)||Village.wants.containsValue(id));
             case "earn"->true;
             case "survey"->n==1&&Survey.names.containsValue(id);
             case "gear"->Gear.kits.containsKey(id)||Set.of("restore","mend").contains(id);

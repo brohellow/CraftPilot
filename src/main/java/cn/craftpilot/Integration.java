@@ -7,6 +7,7 @@ import com.google.gson.*;
 import java.util.*;
 
 final class Integration implements RunStep{
+    private Set<String> required=Set.of();
     final String provider,op;MachineAdapter.Session session;int age;BlockPos q;String block;
     Integration(String id){var pair=id.split("__",2);provider=pair[0];op=pair[1];}
     public void cancel(Minecraft m){if(session!=null)session.cancel();}
@@ -19,16 +20,26 @@ final class Integration implements RunStep{
             var options=FabricLoader.getInstance().getEntrypoints("craftpilot:machine_v1",MachineAdapter.class).stream()
                 .filter(a->a.id().equals(provider)&&a.blockId().equals(block)&&a.operations().contains(op)).toList();
             if(options.size()!=1||Atlas.forbidden(q))throw new IllegalStateException("没有唯一匹配的机器接口或动作未授权");
+            required=Set.copyOf(options.getFirst().requiredEvidence(op));
             session=options.getFirst().open(m,q,op);
         }
-        if(!m.level.isLoaded(q)||!Pilot.block(m,q).equals(block)||m.player.blockPosition().distSqr(q)>25)throw new IllegalStateException("机器已变化或超出范围");
+        if(Atlas.forbidden(q)||!m.level.isLoaded(q)||!Pilot.block(m,q).equals(block)||m.player.blockPosition().distSqr(q)>25)throw new IllegalStateException("机器已变化或超出范围");
         if(!session.advance())return false;
         var data=Map.copyOf(session.evidence());
-        if(data.isEmpty()||data.size()>32||data.keySet().stream().anyMatch(k->!k.matches("[a-z0-9_]{1,48}")))throw new IllegalStateException("缺少有效的工位完成记录");
-        if(Pilot.job!=null)Pilot.job.event("machine",data);return true;
+        if(!data.keySet().containsAll(required)||data.isEmpty()||data.size()>32||data.keySet().stream().anyMatch(k->!k.matches("[a-z0-9_]{1,48}")))throw new IllegalStateException("缺少有效的工位完成记录");
+        if(Pilot.job!=null)Pilot.job.event("machine",Map.of("provider",provider,"op",op,"block",block,"evidence",data));return true;
     }
     static int importMap(Minecraft m){
-        var raw=m.keyboardHandler.getClipboard().strip();
+        return importData(m,m.keyboardHandler.getClipboard().strip());
+    }
+    static int externalMap(Minecraft m){
+        var sources=FabricLoader.getInstance().getEntrypoints("craftpilot:map_v1",MapSource.class);
+        if(sources.size()!=1||sources.getFirst().version()!=1)throw new IllegalStateException("需一个兼容 v1 的地图扩展，可改用剪贴板导入");
+        var source=sources.getFirst();
+        if(!source.id().matches("[a-z0-9_-]{1,48}"))throw new IllegalStateException("无效的地图扩展名");
+        return importData(m,source.waypoints(m));
+    }
+    private static int importData(Minecraft m,String raw){
         if(raw.length()>16384)throw new IllegalStateException("路标文件过大");
         var json=JsonParser.parseString(raw).getAsJsonObject();
         if(json.get("version").getAsInt()!=1||!m.level.dimension().identifier().toString().equals(json.get("dimension").getAsString()))
@@ -42,7 +53,9 @@ final class Integration implements RunStep{
             if(!m.level.getWorldBorder().isWithinBounds(p))throw new IllegalStateException("路标超出世界边界");
             additions.put(name,Atlas.point(p,""));
         }
-        a.places.putAll(additions);Atlas.save();return additions.size();
+        if(a.places.size()+additions.size()>1024)throw new IllegalStateException("路标数量超过上限");
+        a.places.putAll(additions);Atlas.save();
+        Cartography.enter(m);Cartography.persist();return additions.size();
     }
     static String checkComponents(){
         var loader=FabricLoader.getInstance();

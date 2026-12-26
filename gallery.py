@@ -3,7 +3,7 @@ import time,uuid
 work=cache/('pilot-sandbox-'+str(int(time.time())))
 work.mkdir()
 (work/'mods').mkdir()
-mod=dest/'CraftPilot-0.7.2+26.2.jar'
+mod=dest/'CraftPilot-0.7.3+26.2.jar'
 shutil.copy(mod,work/'mods')
 build('tests/smoke','smoke',work/'mods/check.jar','tests/resources',';'+str(mod))
 (work/'options.txt').write_text('version:0\nlang:zh_cn\ntutorialStep:none\nguiScale:3\nonboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:7\nsimulationDistance:5\nmaxFps:60\nmusicVolume:0.0\nsoundCategory_master:0.0\n')

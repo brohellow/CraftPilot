@@ -15,7 +15,15 @@ import java.util.concurrent.*;
 final class Site {
     record Blueprint(String world,String id,String request,String raw,int x,int y,int z,int direction,boolean mirror){}
     record Checkpoint(int checked,int total,boolean complete,String reason){}
-    record Piece(BlockPos pos,Block block,String stage){}
+    record Piece(BlockPos pos,Block block,String stage,Direction.Axis axis){
+        net.minecraft.world.level.block.state.BlockState expected(){
+            var s=block.defaultBlockState();
+            return axis==null?s:s.setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.AXIS,axis);
+        }
+        boolean matches(net.minecraft.world.level.block.state.BlockState s){
+            return s.is(block)&&(axis==null||s==expected());
+        }
+    }
     static Site latest;
     final Blueprint data;
     final Design design;
@@ -36,6 +44,7 @@ final class Site {
     final Set<BlockPos> planned=new HashSet<>();
     final Set<BlockPos> temporary=new LinkedHashSet<>();
     private final BitSet incomplete=new BitSet();
+    private BlockPos fenceCenter;private int fenceRadius;
     private List<BlockPos> forbiddenCenters=List.of(),danger=List.of();
     boolean useStairs;
     boolean mining(){return survival!=null&&survival.mining();}
@@ -43,10 +52,15 @@ final class Site {
     boolean surveyed(){return scan==pieces.size();}
     private void protection(Minecraft m){
         var a=Atlas.load(m);
+        fenceCenter=a.origin==null?null:a.origin.pos();fenceRadius=a.radius==null?0:a.radius;
         forbiddenCenters=a.places.entrySet().stream().filter(e->e.getKey().startsWith("禁区")).map(e->e.getValue().pos()).toList();
         danger=a.places.entrySet().stream().filter(e->e.getKey().startsWith("危险")).map(e->e.getValue().pos()).toList();
     }
     private boolean protectedArea(BlockPos p){
+        if(fenceCenter!=null&&fenceRadius>0){
+            long dx=(long)p.getX()-fenceCenter.getX(),dz=(long)p.getZ()-fenceCenter.getZ();
+            if(dx*dx+dz*dz>(long)fenceRadius*fenceRadius)return true;
+        }
         for(var center:forbiddenCenters)if(p.distSqr(center)<=16)return true;
         return danger.contains(p);
     }
@@ -64,8 +78,15 @@ final class Site {
     boolean unfinished(int index){return incomplete.get(index);}
     void saveShortage(Minecraft m){
         var lines=new ArrayList<Object>();
+        firstMissing.clear();
+        var layers=new TreeMap<Integer,Integer>();
+        for(int i=incomplete.nextSetBit(0);i>=0;i=incomplete.nextSetBit(i+1)){
+            var piece=pieces.get(i);
+            firstMissing.putIfAbsent(BuiltInRegistries.BLOCK.getKey(piece.block()).getPath(),piece.pos());
+            layers.merge(piece.pos().getY(),1,Integer::sum);
+        }
         remaining.forEach((id,n)->lines.add(Map.of("block",id,"needed",n,"available",Workshop.usable(m,id),"first",firstMissing.get(id).toShortString())));
-        Journal.save(dir().resolve("requirements.json"),Map.of("unbuilt",incomplete.cardinality(),"bill",lines,"firstConflict",conflict==null?"":conflict.toShortString()));
+        Journal.save(dir().resolve("requirements.json"),Map.of("unbuilt",incomplete.cardinality(),"remainingByY",layers,"bill",lines,"firstConflict",conflict==null?"":conflict.toShortString()));
     }
     private int obstacles,unloaded,unsupported;
     private BlockPos conflict;
@@ -74,7 +95,7 @@ final class Site {
             var piece=pieces.get(scan++);var q=piece.pos();
             if(!m.level.isInWorldBounds(q)||!m.level.getWorldBorder().isWithinBounds(q)||!m.level.isLoaded(q)){unloaded++;continue;}
             var state=m.level.getBlockState(q);
-            if(state.is(piece.block()))continue;
+            if(piece.matches(state))continue;
             var id=BuiltInRegistries.BLOCK.getKey(piece.block()).getPath();
             incomplete.set(scan-1);remaining.merge(id,1,Integer::sum);firstMissing.putIfAbsent(id,q);
             if(!state.isAir()||state.hasBlockEntity()||Atlas.forbidden(q)){obstacles++;if(conflict==null)conflict=q;}
@@ -118,7 +139,12 @@ final class Site {
         for(var c:d.cells()){
             if(!Design.allowed(c.block()))throw new IllegalArgumentException("无效建材");
             var block=BuiltInRegistries.BLOCK.getOptional(Identifier.parse("minecraft:"+c.block())).orElseThrow();
-            pieces.add(new Piece(at(info.mirror?-c.x():c.x(),c.y(),c.z()-minZ),block,c.stage()));
+            Direction.Axis axis=null;
+            if(c.stage().startsWith("导入结构·")&&block.defaultBlockState().hasProperty(net.minecraft.world.level.block.state.properties.BlockStateProperties.AXIS)){
+                axis=switch(c.stage().charAt(c.stage().length()-1)){
+                    case 'x'->face.getClockWise().getAxis(); case 'z'->face.getAxis();default->Direction.Axis.Y;};
+            }
+            pieces.add(new Piece(at(info.mirror?-c.x():c.x(),c.y(),c.z()-minZ),block,c.stage(),axis));
             planned.add(pieces.getLast().pos());amounts.merge(c.block(),1,Integer::sum);
         }
     }
@@ -228,7 +254,7 @@ final class Site {
             if(!level.isInWorldBounds(q)||!level.getWorldBorder().isWithinBounds(q)||!level.isLoaded(q))fail("超出已加载范围",q);
             var state=level.getBlockState(q);
             if(mode==3){
-                if(!placed.contains(idx)||protectedArea(q)||state.hasBlockEntity()||!state.equals(piece.block.defaultBlockState())||!ledger.owns(data.id,q,state))continue;
+                if(!placed.contains(idx)||protectedArea(q)||state.hasBlockEntity()||!state.equals(piece.expected())||!ledger.owns(data.id,q,state))continue;
                 if(q.equals(player.blockPosition().below())||!level.getEntities((net.minecraft.world.entity.Entity)null,new AABB(q.above()),e->e.isAlive()).isEmpty())continue;
                 boolean protectedAbove=false;
                 for(Direction side:Direction.values()){
@@ -239,15 +265,15 @@ final class Site {
                 if(!protectedAbove&&level.setBlockAndUpdate(q,net.minecraft.world.level.block.Blocks.AIR.defaultBlockState())){placed.remove(idx);removed++;}
                 continue;
             }
-            if(state.is(piece.block))continue;
+            if(piece.matches(state))continue;
             if(mode==2)fail("复核发现缺块",q);
             if(protectedArea(q))fail("已受保护，施工暂停",q);
             if(!state.isAir())fail("已有方块，已暂停",q);
             if(q.getY()==origin.getY()&&!level.getBlockState(q.below()).isFaceSturdy(level,q.below(),Direction.UP))fail("地面不平",q);
             if(mode==0)continue;
             if(!level.getEntities((net.minecraft.world.entity.Entity)null,new AABB(q),e->e.isAlive()&&e.isPickable()).isEmpty())fail("有实体占位",q);
-            if(!level.setBlockAndUpdate(q,piece.block.defaultBlockState())||!level.getBlockState(q).equals(piece.block.defaultBlockState()))fail("无法放置",q);
-            ledger.own(data.id,q,piece.block.defaultBlockState());placed.add(idx);
+            if(!level.setBlockAndUpdate(q,piece.expected())||!level.getBlockState(q).equals(piece.expected()))fail("无法放置",q);
+            ledger.own(data.id,q,piece.expected());placed.add(idx);
         }
         return end;
     }

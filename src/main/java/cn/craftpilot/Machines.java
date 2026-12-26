@@ -17,7 +17,36 @@ final class Machines extends Screen {
     static final String[] HELP={"操作拨杆，观察末端红石灯","踩压力板，单扇铁门开启","按石按钮，两级中继器延时","上桶投料，下桶收货","顶桶原料，侧桶燃料，底桶成品","观察者检测第三节，活塞收割，前排漏斗收集","留出正面通道，侧置光源和储物桶","在平坦地面铺设两格宽步道","带照明的护栏与物品收集口，不生成生物","先在过滤漏斗放41个目标与4格各1个占位品，再试投","仅独立沙盒 · 退至 24 格外等待自然生成，手动击杀"};
     record Part(int x,int y,int z,BlockState state){}
     final List<Part> parts=new ArrayList<>();int kind,rotate;BlockPos origin;Direction face;
-    String note="",bounds="",detail="";Button build;int blocked,fill,cut,protectedCount;boolean armed;
+    String note="",bounds="",detail="";
+    String port(Part p){
+        return switch(kind){
+            case 0,2->p.z==0&&p.y==1?"输入":p.z==4&&p.y==1?"输出":"";
+            case 1->p.state.is(IRON_DOOR)?"输出":"输入";
+            case 3->p.y==2?"输入":p.y==0?"输出":"";
+            case 4->p.state.is(BARREL)?(p.y==4?"原料输入":p.y==3?"燃料输入":"成品输出"):"";
+            case 5->p.state.is(OBSERVER)?"检测输入":p.state.is(BARREL)?"竹子输出":"";
+            case 9->p.state.is(BARREL)?(p.y==5?"输入":p.y==4?"旁路输出":"命中输出"):"";
+            default->"";
+        };
+    }
+    boolean access(BlockPos base){
+        var start=minecraft.player.blockPosition();var grid=new Navigator.Terrain(minecraft.level);
+        var seen=new HashSet<BlockPos>();var queue=new ArrayDeque<BlockPos>();queue.add(start);
+        var entrance=base.relative(face,-1);
+        while(!queue.isEmpty()&&seen.size()<128){
+            var q=queue.removeFirst();if(!seen.add(q))continue;
+            if(q.equals(entrance))return true;
+            for(var dir:Direction.Plane.HORIZONTAL){
+                var v=q.relative(dir);
+                if(seen.contains(v)||start.distSqr(v)>121||!grid.stand(v))continue;
+                if(v.equals(base.relative(face.getClockWise()))||v.equals(base.relative(face.getCounterClockWise()))
+                    ||v.equals(base.relative(face).relative(face.getClockWise()))||v.equals(base.relative(face).relative(face.getCounterClockWise())))continue;
+                queue.add(v);
+            }
+        }
+        return false;
+    }
+    Button build;int blocked,fill,cut,protectedCount;boolean armed;
     final Map<String,Integer> bill=new TreeMap<>();
     final Set<BlockPos> conflicts=new HashSet<>();
     boolean sandbox(){return Boolean.getBoolean("pilot.sandbox")&&minecraft.gameDirectory.getName().startsWith("pilot-sandbox-");}
@@ -38,7 +67,7 @@ final class Machines extends Screen {
         var here=minecraft.player.blockPosition();
         for(int ahead=2;ahead<=7;ahead++)for(int side:new int[]{0,1,-1,2,-2,3,-3}){
             var candidate=here.relative(minecraft.player.getDirection(),ahead).relative(face.getClockWise(),side);
-            if(room(candidate)){origin=candidate;return true;}
+            if(room(candidate)&&access(candidate)){origin=candidate;return true;}
         }
         return false;
     }
@@ -81,12 +110,14 @@ final class Machines extends Screen {
                 var w=minecraft.level;
                 for(int z=0;z<12;z++)for(int x=-1;x<=0;x++){
                     var v=origin.relative(face,z).relative(face.getClockWise(),x);
+                    if(!w.isLoaded(v)||!w.getWorldBorder().isWithinBounds(v)){blocked++;conflicts.add(v);continue;}
+                    for(int h=1;h<3;h++)if(w.getBlockState(v.above(h)).isAir()&&Atlas.forbidden(v.above(h))){blocked++;protectedCount++;conflicts.add(v);}
                     int depth=0;
                     while(depth<4&&w.isLoaded(v.below(depth+1))&&w.getBlockState(v.below(depth+1)).isAir())depth++;
                     if(!w.getBlockState(v.below(depth+1)).isFaceSturdy(w,v.below(depth+1),Direction.UP))blocked++;
                     for(int d=depth;d>0;d--){add(x,-d,z,COBBLESTONE);fill++;}
                     for(int h=0;h<3;h++)if(!w.getBlockState(v.above(h)).isAir()){
-                        cut++;conflicts.add(v);if(h>0)blocked++;
+                        cut++;conflicts.add(v);if(h>0){blocked++;if(Atlas.forbidden(v.above(h)))protectedCount++;}
                     }
                     add(x,0,z,STONE_BRICKS);
                 }
@@ -133,7 +164,7 @@ final class Machines extends Screen {
             }
         }
         bounds=(maxX-minX+1)+"×"+(maxZ-minZ+1)+"×"+(lastY-firstY+1);
-        detail=kind==7?"填 "+fill+" · 需挖 "+cut+" · 占位不自动开挖":"悬停看元件与坐标 · 仅空地放置 · J 中断";
+        detail=kind==7?"填 "+fill+" · 需挖 "+cut+" · 占位不自动开挖":"绿为输入 · 黄为输出 · 悬停看坐标 · J 中断";
         for(var p:parts){
             var q=at(p);var level=minecraft.level;
             boolean forbidden=Atlas.forbidden(q);if(forbidden)protectedCount++;
@@ -142,6 +173,8 @@ final class Machines extends Screen {
               ||!level.getEntities((net.minecraft.world.entity.Entity)null,new net.minecraft.world.phys.AABB(q),e->e.isAlive()).isEmpty()){conflicts.add(q);blocked++;}
         }
         note=bounds+"  "+face.getName()+" · 基点 "+origin.toShortString()+" · 冲突 "+blocked+" · 保护 "+protectedCount;
+        if(kind==5&&!Integration.checkComponents().isEmpty()){blocked++;note="版本检查未通过，已禁止竹子设施施工";}
+        if(kind==5&&blocked==0)detail="26.2 · 核对用料后试建 · 请定期巡检出料桶";
         if(kind==10&&!sandbox())note="仅允许在独立沙盒预览并试建，不在正式世界建造";
         if(kind==6&&blocked>0)note="未找到不挡门、可通行的 3×4 室内空地";
     }
@@ -157,9 +190,9 @@ final class Machines extends Screen {
         btn(98,47,"下一项",()->{kind=(kind+1)%NAMES.length;rebuildWidgets();});
         btn(148,42,"旋转",()->{rotate=(rotate+1)%4;rebuildWidgets();});
         build=addRenderableWidget(Button.builder(Component.literal("创造施工"),b->{
-            if(!armed){armed=true;b.setMessage(Component.literal("确认放置"));return;}
+            if(!armed){armed=true;b.setMessage(Component.literal("确认放置"));detail="需 "+bill.size()+" 类材料 · 悬停复制用料核对 · 再点放置";return;}
             if(blocked>0||!minecraft.player.isCreative()||!Sense.solo(minecraft))return;
-            if(kind==10&&!sandbox()||kind==6&&!room(origin))return;
+            if(kind==10&&!sandbox()||kind==6&&(!room(origin)||!access(origin))){note="房间通道或场地发生变化，请重新勘察";return;}
             var unit=new FacilityCheck.Unit(kind,origin.getX(),origin.getY(),origin.getZ(),face.get2DDataValue());
             var order=new Assembly(parts.stream().map(p->new Cell(at(p),p.state)).toList(),unit);
             var job=new Mission(minecraft,"设施 "+NAMES[kind]);job.direct(order);onCloseGame();Pilot.job=job;
@@ -175,12 +208,14 @@ final class Machines extends Screen {
         for(var p:parts){
             var q=at(p).subtract(origin);int scale=kind==7?6:kind==9?10:kind==10?8:13;
             int u=x+q.getX()*scale-q.getZ()*scale/2,v=y+7+q.getZ()*scale/3-p.y*scale;
+            if(kind==7)v=y-6+q.getZ()*scale/3-p.y*scale;
             int color=p.state.is(HOPPER)?0xff83a9ba:p.state.is(BARREL)?0xffeec07f:p.state.is(REDSTONE_WIRE)?0xffef5350:p.state.is(GLASS)?0xff83e0e9:0xff999e9a;
             if(conflicts.contains(at(p)))color=0xffef493d;
-            else if(p.state.is(LEVER)||p.state.is(STONE_BUTTON)||p.state.is(STONE_PRESSURE_PLATE))color=0xff83efbf;
-            else if(p.state.is(REDSTONE_LAMP)||p.state.is(IRON_DOOR))color=0xffffc147;
+            else if(port(p).endsWith("输入"))color=0xff83efbf;
+            else if(port(p).endsWith("输出"))color=0xffffc147;
+            if(v<y-67||v+scale>y+40||u<x-144||u+scale>x+144)continue;
             g.fill(u,v,u+scale-1,v+scale-1,color);
-            if(mx>=u&&mx<u+scale&&my>=v&&my<v+scale)g.setTooltipForNextFrame(Component.literal(p.state.getBlock().getName().getString()+" · "+at(p).toShortString()),mx,my);
+            if(mx>=u&&mx<u+scale&&my>=v&&my<v+scale)g.setTooltipForNextFrame(Component.literal(port(p)+" "+p.state.getBlock().getName().getString()+" · "+at(p).toShortString()),mx,my);
         }
         g.centeredText(font,font.plainSubstrByWidth(note,288),x,y+47,0xfface8f5);g.centeredText(font,font.plainSubstrByWidth(detail,288),x,y+61,0xffffcf8e);
     }

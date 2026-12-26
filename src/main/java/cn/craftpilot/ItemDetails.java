@@ -28,7 +28,22 @@ final class ItemDetails extends PilotScreen {
             add("锁定  "+(ProtectedStacks.locked(stack)?"是":"否")+"    自定义属性 "+(stack.getComponentsPatch().isEmpty()?"无":"有"));
             if(stack.isDamageableItem())add("剩余耐久  "+(stack.getMaxDamage()-stack.getDamageValue())+" / "+stack.getMaxDamage());
             String id=SurvivalHands.item(stack);
-            if(!full.startsWith("minecraft:"))add("模组物品仅展示注册名与标签，未授权套用原版配方");
+            if(!full.startsWith("minecraft:")){
+                add("模组物品只读预览，不套用同名原版配方");
+                String[] parts=full.split(":",2);
+                if(!parts[1].contains(".."))try(var in=ItemDetails.class.getResourceAsStream("/data/"+parts[0]+"/recipe/"+parts[1]+".json")){
+                    if(in==null)add("没有同名配方资源，需在对应模组的配方界面确认");
+                    else{
+                        byte[] bytes=in.readNBytes(32769);if(bytes.length>32768)throw new IllegalArgumentException();
+                        var r=com.google.gson.JsonParser.parseString(new String(bytes,java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+                        if(!r.has("result")||!r.get("result").isJsonObject()||!full.equals(r.getAsJsonObject("result").get("id").getAsString()))throw new IllegalArgumentException();
+                        add("本机配方类型 "+r.get("type").getAsString());
+                        for(String key:java.util.List.of("key","ingredients","ingredient","result"))if(r.has(key)){
+                            String text=r.get(key).toString();for(int i=0;i<Math.min(480,text.length());i+=38)add(text.substring(i,Math.min(i+38,text.length())));
+                        }
+                    }
+                }catch(Exception ignored){add("该配方需由对应模组解释，已保留物品");}
+            }
             else if(Workshop.supports(id))add("支持普通制作 · 每批产出 "+Workshop.outputPerBatch(id));
             else add("未识别可自动执行的常规配方");
             stack.typeHolder().tags().limit(48).forEach(tag->add("标签  "+tag.location()));

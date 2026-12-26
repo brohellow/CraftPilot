@@ -28,12 +28,34 @@ final class Journey {
     List<Point> fortressSites=new ArrayList<>();
     Point netherGate;
     transient Point departing;
+    record Pair(Point overworld,Point nether,boolean outward,boolean inward,long tick){}
+    List<Pair> portals=new ArrayList<>();
+    transient Point sourceBase;
+    Point expectedSource;
+    String sourceDimension;
+    private void bind(Minecraft m,BlockPos local){
+        if(expectedSource==null||sourceDimension==null||local==null)return;
+        var base=GateRoute.gateBase(m,local);
+        if(base==null)return;
+        boolean outward=m.level.dimension()==net.minecraft.world.level.Level.NETHER&&sourceDimension.equals("minecraft:overworld");
+        if(!outward&&!(m.level.dimension()==net.minecraft.world.level.Level.OVERWORLD&&sourceDimension.equals("minecraft:the_nether")))return;
+        var a=outward?expectedSource:new Point(base);var b=outward?new Point(base):expectedSource;
+        boolean out=outward,in=!outward;
+        for(var old:portals)if(old.overworld.equals(a)&&old.nether.equals(b)){
+            out|=old.outward;in|=old.inward;
+        }
+        portals.removeIf(old->old.overworld.equals(a)&&old.nether.equals(b));
+        portals.add(new Pair(a,b,out,in,ticks));while(portals.size()>64)portals.removeFirst();
+        expectedSource=null;sourceDimension=null;
+        if(recorder!=null)recorder.write(m,this,"portalPair",portals.getLast());
+        save();
+    }
     void rememberNether(Minecraft m){
         if(m.level.dimension()!=net.minecraft.world.level.Level.NETHER||!m.player.onGround()||m.player.isOnFire()||m.player.isInLava())return;
         var q=m.player.blockPosition();
         if(netherGate==null&&netherEntry!=null&&q.distSqr(netherEntry.pos())<=64){
             var portal=GateRoute.linkedPortal(m,netherEntry.pos());
-            if(portal!=null){netherGate=new Point(portal);Atlas.mark(m,"返程门",portal,true);}
+            if(portal!=null){bind(m,portal);netherGate=new Point(portal);Atlas.mark(m,"返程门",portal,true);}
         }
         if(!netherTrail.isEmpty()&&netherTrail.getLast().pos().distSqr(q)<25)return;
         if(!Recovery.safe(m,q))return;
@@ -51,12 +73,16 @@ final class Journey {
     transient String gateDimension;
     void enter(String dim,BlockPos pos){
         departing=new Point(pos);gateDimension=dim;
+        var m=Minecraft.getInstance();
+        var base=GateRoute.gateBase(m,pos);sourceBase=base==null?null:new Point(base);
     }
     void arrived(Minecraft m){
         if(departing==null)return;
         var dim=m.level.dimension().identifier().toString();
         if(!dim.equals(gateDimension)){
             crossings.add(new Crossing(gateDimension,departing,dim,new Point(m.player.blockPosition()),ticks));
+            expectedSource=sourceBase;sourceDimension=gateDimension;
+            if(sourceBase!=null)bind(m,GateRoute.linkedPortal(m,m.player.blockPosition()));
             while(crossings.size()>64)crossings.removeFirst();
         }
         departing=null;
@@ -89,6 +115,9 @@ final class Journey {
             if(j.netherTrail==null)j.netherTrail=new ArrayList<>();
             if(j.fortressSites==null)j.fortressSites=new ArrayList<>();
             if(j.crossings==null)j.crossings=new ArrayList<>();
+            if(j.portals==null)j.portals=new ArrayList<>();
+            if(j.portals.size()>64||j.portals.stream().anyMatch(pair->pair==null||pair.overworld==null||pair.nether==null)
+                ||j.netherTrail.contains(null))throw new IllegalArgumentException("无效的门或路线记录");
             if(j.netherTrail.size()>512||j.fortressSites.size()>64||j.crossings.size()>64)throw new IllegalStateException("过多路线记录");
             j.file=f;
             return j;

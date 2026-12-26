@@ -48,6 +48,17 @@ final class Panel extends PilotScreen {
     private void run(int mode){
         String s=input.getValue().strip();s=Control.cfg.aliases.getOrDefault(s,s);
         if(s.isBlank()){info="请先输入任务";return;}
+        if(mode!=2&&Sense.solo(minecraft)){
+            if(s.matches("(?:回家|回基地|返回基地)")){
+                Atlas.load(minecraft);
+                if(Cartography.catalog.values().stream().filter(q->q.name().equals("家")).count()>1){
+                    minecraft.gui.setScreen(new Cartography());return;
+                }
+            }
+            if(s.matches("(?:帮我|给我)?(?:做|制作|合成)(?:一些|几个|几把|若干)?(?:钻石|下界合金|黄金|金)(?:镐|斧|剑|靴子|头盔|胸甲|护腿|苹果|工具|装备)")){
+                minecraft.gui.setScreen(new Clarify(s));return;
+            }
+        }
         if(mode!=2&&s.matches("先回家|先回基地|只做一半|换成橡木|追加.+|(?:插入|删除|移到)第.+步.*")){
             try{
                 var edited=Mission.edit(minecraft,s);

@@ -11,9 +11,9 @@ import net.minecraft.world.phys.*;
 import com.mojang.blaze3d.platform.InputConstants;
 
 final class Control {
-    static final String VERSION="0.7.2";
+    static final String VERSION="0.7.3";
     static class Settings {
-        boolean shareMemory=false,allowBed=true,mapIdle=false;
+        boolean mineSupply=false,shareMemory=false,allowBed=true,mapIdle=false;
         boolean pause=true,preview=false,manual=true,side=true,labels=true,route=true,speech=false;
         String oldAlias="",oldText="";
         int calls=128,mineMode=0,retries=2,mineLength=8,mineRadius=96,deadline=90;
@@ -91,7 +91,7 @@ final class Control {
     }
     static boolean lab(Minecraft m){
         return Boolean.getBoolean("pilot.sandbox")&&m.gameDirectory.getName().startsWith("pilot-sandbox-lab-")
-            &&System.getProperty("pilot.run","").matches("lab-(forest|light|fault)")&&Sense.solo(m);
+            &&System.getProperty("pilot.run","").matches("lab-(forest|light|fault|xp|furnace)")&&Sense.solo(m);
     }
     static int thaw;
     static boolean previewNext;
@@ -101,7 +101,13 @@ final class Control {
         if(!cfg.speech||System.currentTimeMillis()-lastSpeech<4500)return;
         lastSpeech=System.currentTimeMillis();m.getNarrator().saySystemNow(text);
     }
+    private static List<ControlClaim> claims;
+    static void ensureFree(Minecraft m){
+        if(claims==null)claims=List.copyOf(net.fabricmc.loader.api.FabricLoader.getInstance().getEntrypoints("craftpilot:control_v1",ControlClaim.class));
+        for(var c:claims)if(c.moving(m)||c.inventory(m)||c.usingKeys(m))throw new IllegalStateException("其他模组正在操作移动、按键或背包，方舟已暂停");
+    }
     static boolean intercept(Minecraft m,CompletableFuture<?> f){
+        if(Pilot.active()&&m.player!=null&&m.level!=null&&!InputConstants.isKeyDown(m.getWindow(),74))ensureFree(m);
         var screen=m.gui.screen();
         if(screen instanceof ModelScreen settings&&InputConstants.isKeyDown(m.getWindow(),74)){
             settings.abortRequests();return true;

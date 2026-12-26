@@ -8,7 +8,7 @@ import net.minecraft.world.level.block.*;
 import net.minecraft.world.phys.*;
 
 final class PointAction implements RunStep {
-    static final Map<String,String> names=Map.of("取回这副鞘翅","elytra","跟着它","track","跟随它","track","走到这里","go","到这里","go","放这里","place","放在这里","place");
+    static final Map<String,String> names=Map.of("搜索末地船并取回鞘翅","elytra","取回这副鞘翅","elytra","跟着它","track","跟随它","track","走到这里","go","到这里","go","放这里","place","放在这里","place");
     private final String op;
     private final Object level;
     private final Mob mob;

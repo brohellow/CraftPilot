@@ -60,6 +60,34 @@ final class Quarry implements RunStep {
     private boolean carriedLight;
     private final Deque<BlockPos> outbound=new ArrayDeque<>();
     private String supplyReason="";
+    private RunStep refill;
+    private Quarry resumed;
+    private int refillCount,refillSteps;
+    private boolean atDepot;
+    public boolean ownsScreen(Minecraft m){return resumed!=null?resumed.ownsScreen(m):refill!=null&&refill.ownsScreen(m);}
+    private boolean supply(Minecraft m){
+        if(!Control.cfg.mineSupply||!m.player.onGround()||Combat.threat(m)||!m.player.blockPosition().equals(camp))throw new IllegalStateException("矿口补给环境改变");
+        if(refill!=null){
+            message=refill.status();
+            if(refill.tick(m)){refill.cancel(m);refill=null;}
+            return false;
+        }
+        if(++refillSteps>10)throw new IllegalStateException("补给超出批次，保留矿道记录");
+        if(m.player.getInventory().getFreeSlot()<0)throw new IllegalStateException("矿口背包已满，未擅自存入或丢弃物品");
+        if(m.player.getFoodData().getFoodLevel()<=10&&Combat.canEat(m)){refill=new Combat("eat",1);return false;}
+        String need=null;int n=1;
+        if(Workshop.usable(m,"torch")<4){need="torch";n=4-Workshop.usable(m,"torch");}
+        else if(m.player.getFoodData().getFoodLevel()<=10)need="bread";
+        else if(tool(m,targets.iterator().next().defaultBlockState())==null)need=id.equals("obsidian")?"diamond_pickaxe":"iron_pickaxe";
+        if(need!=null){
+            var box=Atlas.at(m,"补给箱");
+            if(!m.level.isLoaded(box)||box.distSqr(camp)>16||Atlas.forbidden(box)||!Set.of(Blocks.BARREL,Blocks.CHEST).contains(m.level.getBlockState(box).getBlock())||trace(m,box,false)==null)
+                throw new IllegalStateException("请登记矿口四格内可见的补给箱或木桶");
+            refill=new Storage(need,n,false).at(box);message="补给 "+need+" ×"+n;return false;
+        }
+        resumed=new Quarry(id,amount);resumed.refillCount=refillCount+1;
+        atDepot=false;message="补给完成，复核原矿道";return false;
+    }
     private Path restockPath(){return checkpoint.resolveSibling(checkpoint.getFileName()+"."+id+".restock");}
     private void markRestock(String reason){
         if(checkpoint==null||limited||destination!=null||trail.size()<2)return;
@@ -151,9 +179,11 @@ final class Quarry implements RunStep {
         this.destination=destination.immutable();this.radius=radius;
         id="";amount=0;targets=Set.of();
     }
-    public String status(){return message;}
-    public boolean mining(){return digTicks>0;}
+    public String status(){return resumed!=null?resumed.status():message;}
+    public boolean mining(){return resumed!=null?resumed.mining():digTicks>0;}
     public void cancel(Minecraft m) {
+        if(refill!=null)refill.cancel(m);
+        if(resumed!=null)resumed.cancel(m);
         lamps.cancel(m);
         if(collecting!=null)collecting.cancel(m);
         if(nav!=null)nav.cancel(m);
@@ -376,7 +406,11 @@ final class Quarry implements RunStep {
                 if(!limited&&Workshop.count(m,id)>=amount)save(restockPath(),null);
                 save(checkpoint,null);checkpoint=null;
             }
-            message=!supplyReason.isEmpty()?"已返营 · "+supplyReason+" · 备好工具、食物、空位与4支火把后续做":toolsExhausted?"已返回营地，需要补充镐":"已携带 "+Workshop.count(m,id)+" 个 "+id+" 返回";
+            if(Control.cfg.mineSupply&&!limited&&!localCoal&&destination==null&&refillCount<3&&Workshop.count(m,id)<amount&&
+                    Set.of("镐耐久不足","火把用尽","饱食度偏低").contains(supplyReason)&&Atlas.load(m).places.containsKey("补给箱")){
+                    lamps.cancel(m);atDepot=true;return false;
+                }
+                message=!supplyReason.isEmpty()?"已返营 · "+supplyReason+" · 备好工具、食物、空位与4支火把后续做":toolsExhausted?"已返回营地，需要补充镐":"已携带 "+Workshop.count(m,id)+" 个 "+id+" 返回";
             cancel(m);return true;
         }
         while(!trail.isEmpty() && trail.peekLast().equals(m.player.blockPosition()))trail.removeLast();
@@ -608,6 +642,8 @@ final class Quarry implements RunStep {
             throw new IllegalStateException("采矿需要未开放局域网的单人世界");
         if(p.isCreative() || p.isSpectator() || p.isInWater() || p.isInLava() || !p.isAlive())
             throw new IllegalStateException("采矿需要安全的生存模式环境");
+        if(resumed!=null)return resumed.tick(m);
+        if(atDepot)return supply(m);
         if(m.gui.screen()!=null)throw new IllegalStateException("已打开其他界面，停止采矿");
         if(++ticks>120000 || steps>520)throw new IllegalStateException("采矿超出本次探索范围，请更换矿区");
         if(delay>0){delay--;return false;}
@@ -619,7 +655,7 @@ final class Quarry implements RunStep {
                 var sample=targets.iterator().next().defaultBlockState();
                 if(Workshop.count(m,id)<amount && sample.requiresCorrectToolForDrops() && tool(m,sample)==null)
                     throw new IllegalStateException("缺少可采下 "+id+" 的普通镐，请先补充工具");
-                reloadRoute(m);if(outbound.isEmpty()&&id.equals("obsidian") && Workshop.count(m,id)<amount)caster=PoolCaster.optional(m);
+                reloadRoute(m);if(refillCount>0&&outbound.isEmpty())throw new IllegalStateException("补给后无法复核原矿道，未另开新矿井");if(outbound.isEmpty()&&id.equals("obsidian") && Workshop.count(m,id)<amount)caster=PoolCaster.optional(m);
             }
         }
         if(caster!=null) {

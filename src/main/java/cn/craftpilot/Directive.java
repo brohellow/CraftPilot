@@ -125,6 +125,12 @@ record Directive(String op,String item,int n,int x,int y,int z){
         if(g.startsWith("如果")||g.startsWith("当")){var rule=TaskCondition.parse(g);return rule==null?List.of():rule.steps();}
         if(g.matches("(?:在脚边)?(?:放|插|放置)(?:1支|一支)?火把"))return List.of(make("act","torch",1));
         if(PointAction.names.containsKey(g))return List.of(make("point",PointAction.names.get(g),1));
+        var precious=Pattern.compile("(?:合成|制作)([1-9])(?:个|把)?(钻石|金|黄金)(镐|斧|剑|靴子|头盔|胸甲|护腿|苹果)").matcher(g);
+        if(precious.matches()){
+            String id=(precious.group(2).equals("钻石")?"diamond_":"golden_")+switch(precious.group(3)){
+                case "镐"->"pickaxe";case "斧"->"axe";case "剑"->"sword";case "靴子"->"boots";case "头盔"->"helmet";case "胸甲"->"chestplate";case "护腿"->"leggings";default->"apple";};
+            if(Workshop.supports(id))return List.of(make("craft",id,Integer.parseInt(precious.group(1))));
+        }
         var support=SupplyActions.local(g);if(!support.isEmpty())return support;
         if(g.matches("先回家|先回基地"))return List.of(make("home","base",1));
         if(g.startsWith("订单")||g.startsWith("批量制作")){
@@ -165,8 +171,10 @@ record Directive(String op,String item,int n,int x,int y,int z){
         String kit=switch(g){case "采矿配装"->"mine";case "战斗配装"->"fight";case "建筑配装"->"build";case "远征配装"->"expedition";case "恢复配装"->"restore";case "经验修补"->"mend";default->"";};
         if(!kit.isEmpty())return List.of(make("gear",kit,1));
         if(g.equals("喝牛奶解毒"))return List.of(make("care","milk",1));
+        if(Village.wants.containsKey(g))return List.of(make("village",Village.wants.get(g),1));
         if(g.equals("村庄防御"))return List.of(make("village","defense",1));
         if(g.equals("检查附魔书"))return List.of(make("village","books",1));
+        if(g.equals("投药治疗隔离村民"))return List.of(make("village","weaken",1));
         if(g.equals("治疗隔离村民"))return List.of(make("village","cure",1));
         var earn=Pattern.compile("换绿宝石最多([0-9]{1,2})(?:个|根|份)?(小麦|木棍|[a-z_]+)").matcher(g);
         if(earn.matches())return List.of(make("earn",Intent.item(earn.group(2)),Integer.parseInt(earn.group(1))));

@@ -33,7 +33,7 @@ final class EndFight implements RunStep {
     private String phase="";
     private void changePhase(Minecraft m,String name){
         if(phase.equals(name))return;
-        if(!phase.isEmpty()){stopWalk(m);bow.cancel(m);crystal=null;waitForHit=0;}
+        if(!phase.isEmpty()){stopWalk(m);bow.cancel(m);crystal=null;aim=null;skirt=null;skirtUntil=0;waitForHit=0;nextCheck=0;relocations=0;walkFailures=0;}
         phase=name;
         if(Pilot.run!=null&&Pilot.run.j.recorder!=null)Pilot.run.j.recorder.stage(m,Pilot.run.j,"END_"+name);
     }
@@ -155,7 +155,7 @@ final class EndFight implements RunStep {
         return best;
     }
     private void go(Minecraft m,BlockPos q,double range,String label){
-        if(q==null){walkFailures++;return;}
+        if(q==null||Atlas.forbidden(q)||!m.level.isLoaded(q)){stopWalk(m);if(++walkFailures>=6)throw new IllegalStateException("丢失安全落脚点，停止追逐");return;}
         if(path!=null && destination.distSqr(q)<=4 && label.equals(travel))return;
         stopWalk(m);bow.cancel(m);
         path=new Navigator(q,range);destination=q;travel=label;
@@ -201,7 +201,7 @@ final class EndFight implements RunStep {
             Vec3 d=away.yRot((float)Math.toRadians(a));
             boolean safe=true;
             for(double dist=.35;dist<=1.85;dist+=.3)
-                if(!Combat.floor(m,BlockPos.containing(here.add(d.scale(dist))))){safe=false;break;}
+                if(Atlas.forbidden(BlockPos.containing(here.add(d.scale(dist))))||!Combat.floor(m,BlockPos.containing(here.add(d.scale(dist))))){safe=false;break;}
             if(!safe)continue;
             double score=d.dot(away);
             if(danger!=null && radius(here)>15)
@@ -375,10 +375,12 @@ final class EndFight implements RunStep {
             if(e instanceof EnderDragon d)dragon=d;
             if(e instanceof EndCrystal c && c.isAlive() && radius(c.position())<54)crystals.add(c);
         }
-        if(dragon!=null&&dragon.isAlive()){
+        if(dragon!=null&&dragon.isAlive()&&dragon.getPhaseManager().getCurrentPhase().getPhase()!=EnderDragonPhase.DYING){
             boolean sitting=dragon.getPhaseManager().getCurrentPhase().isSitting();
             changePhase(m,!crystals.isEmpty()&&(!sitting||radius(p.position())>18)?"CRYSTAL":sitting?"PERCH":"FLIGHT");
         }
+        if(dragon==null||!dragon.isAlive())changePhase(m,crystals.isEmpty()?"REACQUIRE":"CRYSTAL");
+        else if(dragon.getPhaseManager().getCurrentPhase().getPhase()==EnderDragonPhase.DYING)changePhase(m,"DYING");
         if(dragon!=null && dragon.dragonDeathTime>0 && dragon.getHealth()<=0){
             cancel(m);message="已观察到末影龙死亡动画";return true;
         }
