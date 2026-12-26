@@ -31,6 +31,7 @@ final class Combat implements RunStep {
     private final Map<Integer,Integer> blocked = new HashMap<>();
     private final Shot shot = new Shot();
     private Navigator path;
+    private DropPickup pickup;
     private Combat meal;
     private BlockPos dest;
     private Entity target;
@@ -121,6 +122,7 @@ final class Combat implements RunStep {
         return true;
     }
     private void stopPath(Minecraft m){
+        if(pickup!=null){pickup.cancel(m);pickup=null;}
         if(path!=null)path.cancel(m);
         path=null;dest=null;
         if(retreat)m.options.keyDown.setDown(false);
@@ -177,10 +179,20 @@ final class Combat implements RunStep {
             +(e==target ? -24:0))).orElse(null);
     }
     private void follow(Minecraft m,Entity e,boolean drop){
+        if(e instanceof ItemEntity item && (pickup!=null||m.player.distanceToSqr(e)<=16*16)){
+            if(pickup==null){stopPath(m);pickup=new DropPickup(item);}
+            try{
+                if(pickup.tick(m))stopPath(m);
+                else message="拾取 "+goal+" · "+pickup.status();
+            }catch(IllegalStateException ex){
+                stopPath(m);blocked.put(e.getId(),ticks+160);target=null;
+            }
+            return;
+        }
         BlockPos q=e.blockPosition();
         if(e instanceof Blaze)for(int d=0;d<10 && m.level.getBlockState(q.below()).isAir();d++)q=q.below();
         if(path==null || dest.distSqr(q)>(drop?0:2)){
-            stopPath(m);dest=q;path=new Navigator(dest,drop?0:1.5);
+            stopPath(m);dest=q;path=new Navigator(dest,drop?10:1.5);
         }
         try{
             boolean done=path.tick(m);

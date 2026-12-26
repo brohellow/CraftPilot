@@ -23,6 +23,7 @@ final class SurvivalRun {
     private long coalRetry;
     private final String test;
     private String action="";
+    private final Deque<String> planned=new ArrayDeque<>();
     private float actionHealth;
     private record Option(String description,Runnable run){}
     private RunStep step;
@@ -128,7 +129,7 @@ final class SurvivalRun {
         if(!p.isAlive()||screen instanceof DeathScreen){
             if(!respawning){
                 j.recorder.write(m,j,"interrupted","死亡中断 "+label);
-                suspended=null;release(m);respawning=true;j.deaths++;j.exitStarted=false;j.credits=false;
+                planned.clear();suspended=null;release(m);respawning=true;j.deaths++;j.exitStarted=false;j.credits=false;
                 j.death=new Journey.Point(p.blockPosition());j.deathWorld=m.level.dimension().identifier().toString();
                 j.event(m,"已记录死亡地点，等待重生");waiting=0;
             }
@@ -148,7 +149,7 @@ final class SurvivalRun {
         String dim=m.level.dimension().identifier().toString();
         if(!dim.equals(j.dimension)){
             boolean leftEnd=j.dimension.equals("minecraft:the_end");
-            suspended=null;release(m);fortress=false;recent.clear();
+            planned.clear();suspended=null;release(m);fortress=false;recent.clear();
             j.dimension=dim;delay=30;
             if(m.level.dimension()==Level.NETHER)j.netherEntry=new Journey.Point(p.blockPosition());
             if(m.level.dimension()==Level.END){j.exitStarted=false;j.credits=false;}
@@ -167,16 +168,12 @@ final class SurvivalRun {
         try{
             if(!p.onGround()&&step==null&&!p.isInWater())return null;
             boolean crossing=step instanceof WaterCrossing || step instanceof GateRoute gate&&gate.swimming();
-            if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Combat||step instanceof EndFight)
-                    &&!crossing&&p.getHealth()<actionHealth&&Combat.threat(m)){
-                release(m);j.recorder.write(m,j,"interrupted",action+" 受到攻击，等待模型重选");return null;
-            }
             if(advisor==null&&!crossing&&p.isInWater()&&m.level.dimension()==Level.OVERWORLD&&!(step instanceof PoolCaster)){
                 interrupt(m);start(m,"寻找安全上岸点",new WaterCrossing(p.blockPosition()));return null;
             }
             if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Combat||step instanceof EndFight)
                     &&!crossing&&p.getHealth()<actionHealth&&Combat.threat(m)){
-                release(m);j.recorder.write(m,j,"interrupted",action+" 受到攻击，等待模型重选");return null;
+                planned.clear();release(m);j.recorder.write(m,j,"interrupted",action+" 受到攻击，等待模型重选");return null;
             }
             if(advisor==null&&!crossing&&!(step instanceof Combat || step instanceof EndFight) && j.ticks%5==0 && !ownsScreen(m)){
                 if(Combat.threat(m)){interrupt(m);start(m,"应对威胁",new Combat("defend",1));}
@@ -190,6 +187,16 @@ final class SurvivalRun {
             }
             if(step==null){
                 if(advisor==null){choose(m);return null;}
+                if(!planned.isEmpty()){
+                    var key=planned.removeFirst();
+                    var current=options(m);
+                    var task=current.get(key);
+                    if(task!=null&&p.onGround()&&!p.isInWater()&&!Combat.threat(m)&&p.getHealth()>=14
+                            &&p.getFoodData().getFoodLevel()>12&&!current.containsKey("return")&&!current.containsKey("retrieve")){
+                        action=label=key;j.recorder.write(m,j,"queued",key);task.run().run();return null;
+                    }
+                    planned.clear();j.recorder.write(m,j,"interrupted","后续动作条件变化 "+key);
+                }
                 if(j.recorder.calls>=(test.isEmpty()?128:32))return "本轮请求已达上限，暂停 · 未作额外判定";
                 var names=new LinkedHashMap<String,String>();
                 options(m).forEach((key,value)->names.put(key,value.description()));
@@ -219,6 +226,7 @@ final class SurvivalRun {
                     j.recorder.write(m,j,"interrupted",action+" 条件已变化，未执行");
                     delay=10;return null;
                 }
+                planned.addAll(review.planned());
                 label=action;selected.run().run();return null;
             }
             if(label.equals("寻找下界要塞"))fortress=true;
@@ -230,7 +238,7 @@ final class SurvivalRun {
         }catch(IllegalStateException ex){
             var old=step;
             String why=ex.getMessage()==null?"执行受阻":ex.getMessage();
-            release(m);j.failures++;j.event(m,label+" · "+why);
+            planned.clear();release(m);j.failures++;j.event(m,label+" · "+why);
             j.recorder.write(m,j,"failure",action+" · "+why);
             if(old instanceof RunAdvisor){j.lastAdvice=why;return "模型请求暂停 · "+why;}
             if(why.equals(lastFailure))again++;else again=0;
@@ -264,6 +272,13 @@ final class SurvivalRun {
         }
         if(j.finished)return out;
         var p=m.player;
+        var nearbyDrops=m.level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,p.getBoundingBox().inflate(10,5,10),e->e.isAlive()&&p.distanceToSqr(e)<121);
+        nearbyDrops.stream().map(e->SurvivalHands.item(e.getItem())).filter(id->id.matches("[a-z0-9_]{1,48}"))
+            .distinct().sorted().limit(8).forEach(id->{
+                int want=count(m,id)+1;
+                out.put("pickup_"+id,new Option("拾取地面 "+id,()->start(m,"拾取 "+id,new FieldSkills.Collect(id,want))));
+            });
+        if(!test.isEmpty()&&j.recorder.calls<=32)addTestOptions(m,out);
         if(Combat.canEat(m))out.put("eat",new Option("进食",()->start(m,"进食",new Combat("eat",1))));
         if(Combat.threat(m))out.put("defend",new Option("自卫",()->start(m,"应对威胁",new Combat("defend",1))));
         if(j.death!=null&&j.dimension.equals(j.deathWorld))out.put("recover",new Option("回收掉落",()->recover(m)));
@@ -349,6 +364,25 @@ final class SurvivalRun {
         if(batch>0)out.put("eyes",new Option("制作末影之眼",()->craft(m,"ender_eye",eyes+batch)));
         if(eyes>0||GateRoute.nearExit(m)!=null)out.put("stronghold",new Option("追踪要塞并入末地",()->start(m,"定位末地要塞",new GateRoute("stronghold"))));
         return out;
+    }
+    private void addTestOptions(Minecraft m,Map<String,Option> out){
+        if(test.matches("(?s).*(钓鱼|钓一|fish).*"))addTestSkill(m,out,"fish","fish",1);
+        if(test.matches("(?s).*(睡觉|过夜|sleep).*"))addTestSkill(m,out,"act","sleep",1);
+        if(Navigator.enhanced()&&test.matches("(?s).*(农田|收割|收获|种田|收菜|农场|farm|harvest).*"))
+            for(String id:List.of("wheat","carrot","potato","beetroot","nether_wart","sugar_cane"))addTestSkill(m,out,"farm",id,1);
+        if(test.matches("(?s).*(喂|繁殖|跟随|跟着|follow|feed|breed).*"))
+            for(String id:List.of("cow","sheep","pig","chicken","rabbit","goat","horse")){
+                addTestSkill(m,out,"feed",id,1);
+                if(Navigator.enhanced())addTestSkill(m,out,"follow",id,10);
+            }
+        if(test.matches("(?s).*(铜|金矿|青金石|红石|绿宝石|挖矿).*")&&Quarry.hasPick(m))
+            for(String id:List.of("raw_copper","raw_gold","redstone","lapis_lazuli","emerald"))
+                addTestSkill(m,out,"mine",id,count(m,id)+1);
+    }
+    private void addTestSkill(Minecraft m,Map<String,Option> out,String op,String id,int n){
+        var d=Directive.make(op,id,n);
+        if(d.valid()&&FieldSkills.allowed(test,d))out.put(op+"_"+id,new Option(op+" "+id+" "+n,
+            ()->start(m,op+" "+id,FieldSkills.create(m,d))));
     }
     private void roam(Minecraft m,boolean tree){
         var here=m.player.blockPosition();
@@ -624,17 +658,23 @@ final class SurvivalRun {
         }
     }
     private static final class Recover implements RunStep {
-        Navigator nav;int ticks;final BlockPos where;
+        Navigator nav;DropPickup pickup;int ticks;final BlockPos where;
+        final Set<Integer> missed=new HashSet<>();
         Recover(BlockPos q){where=q;nav=new Navigator(q,2.5);}
-        public String status(){return "寻找死亡地点的掉落物";}
-        public void cancel(Minecraft m){if(nav!=null)nav.cancel(m);}
+        public String status(){return pickup==null?"寻找死亡地点的掉落物":pickup.status();}
+        public void cancel(Minecraft m){if(nav!=null)nav.cancel(m);if(pickup!=null)pickup.cancel(m);}
         public boolean tick(Minecraft m){
             if(++ticks>2400)throw new IllegalStateException("回收超时");
-            if(nav!=null&&!nav.tick(m))return false;
+            if(nav!=null){if(!nav.tick(m))return false;nav=null;}
+            if(pickup!=null){
+                try{if(!pickup.tick(m))return false;}
+                catch(IllegalStateException ex){pickup.cancel(m);missed.add(pickup.item.getId());}
+                pickup=null;return false;
+            }
             var drops=m.level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
-                new net.minecraft.world.phys.AABB(where).inflate(7),e->e.isAlive()&&m.player.hasLineOfSight(e));
+                new net.minecraft.world.phys.AABB(where).inflate(7),e->e.isAlive()&&!missed.contains(e.getId())&&m.player.hasLineOfSight(e));
             if(drops.isEmpty()||m.player.getInventory().getFreeSlot()<0)return true;
-            nav=new Navigator(drops.getFirst().blockPosition(),0);return false;
+            pickup=new DropPickup(drops.stream().min(Comparator.comparingDouble(e->m.player.distanceToSqr(e))).orElseThrow());return false;
         }
     }
 }

@@ -9,18 +9,40 @@ import static cn.craftpilot.Workshop.count;
 
 /** Configured model picks one currently legal objective. The client rechecks the choice before acting. */
 final class RunAdvisor implements RunStep {
-    private static final String PROMPT="""
-        你是 Minecraft 生存角色的唯一决策者。每轮仅输出一个 JSON 对象 {"goal":"choices中的一个代号"}。
-        不要代码块、解释、坐标或命令。按 recent 和当前背包判断上个动作的实际结果，动作结束不代表目标达成。
-        常规目标是击败末影龙并经返回门回主世界。若有 test，只完成这个测试，依据本轮初始状态、当前状态、
-        recent 中的实际数据和本轮放置计数判断。证据充分再选 pass 或 fail，无法验证选 inconclusive。
-        遇险先自卫、上岸、进食。避免重复失败，必要时探索或暂停。优先取回中断的熔炼物与返回矿道。
-        制作会自动处理工作台、木板和木棍等配方。先采木、木镐、挖石、石镐、石剑、食物和照明。
-        inventoryChanges 为本轮背包增减，丢失不等于使用。torch 事件中 consumed、beforeLight 和 blockLight 为实际放置证据。
-        备12支火把，低于4支补给。没有煤用熔炉、木板作燃料烧原木。主世界采矿途中暗处自动尝试插火把。
-        铁镐、铁剑、穿铁甲，准备熟食、弓箭和建材。已有传送门可直接利用，否则用钻石镐挖10黑曜石，备打火石。
-        从下界要塞取烈焰棒，回主世界配珍珠做眼，建议备20眼、96箭、水桶再进要塞。清水晶、击龙、返回。
+    private static final String BASE="""
+        你控制Minecraft生存角色，仅返回JSON {"goal":"choices中的代号"}。根据背包与recent重选，避免重复失败。
+        遇险优先自卫、上岸、进食，优先恢复中断的矿道和熔炼。制作自动处理工作台、木板、木棍。
+        暗处采矿会尝试插火把。备12支，低于4支补充，没煤用木板烧原木。
         """;
+    private static final String TEST="""
+        pickup事件含步行、疾跑、跳跃次数或时长及实际寻路检查节点数nodes。用背包变化确认拾取。
+        只完成test。参考initial、inventoryChanges、recent和本轮放置计数判断。物品减少不代表使用，torch事件有消耗与光照证据。
+        证据充分才选pass或fail，无法核实选inconclusive。不要给后续动作。
+        """;
+    private static final String PLAN="""
+        目标是击败末影龙再走返回门。备铁甲、熟食、10黑曜石、打火石、20眼、96箭与水桶。
+        可选then数组，最多2个后续动作代号，仅在路线明确时用，如 {"goal":"wood","then":["wooden_pickaxe","mine_stone_material"]}。
+        后续只可选采木、做工具、采石、熔炼、补光、烹饪等准备动作。遇险或缺前提会重新询问。
+        """;
+    private static final Set<String> PREP=Set.of("wood","planks","wooden_pickaxe","mine_stone_material","stone_pickaxe",
+        "stone_sword","furnace","charcoal","torch","smelt","iron_pickaxe","iron_sword","cook","bow","arrows","bucket","eyes");
+    private final List<String> queue=new ArrayList<>();
+    List<String> planned(){return List.copyOf(queue);}
+    private String parseReply(String raw){
+        if(!test.isEmpty()||raw==null||raw.length()>256)return parse(raw,options.keySet());
+        try{
+            var o=JsonParser.parseString(raw).getAsJsonObject();
+            var tail=o.remove("then");
+            String first=parse(o.toString(),options.keySet());
+            if(first==null||tail==null)return first;
+            if(!tail.isJsonArray()||tail.getAsJsonArray().size()>2)return null;
+            for(var el:tail.getAsJsonArray()){
+                if(!el.isJsonPrimitive()||!el.getAsJsonPrimitive().isString()||!PREP.contains(el.getAsString()))return null;
+                queue.add(el.getAsString());
+            }
+            return first;
+        }catch(RuntimeException e){return null;}
+    }
     private static final Gson JSON=new Gson();
     private final Brain brain;
     private final Journey j;
@@ -64,7 +86,7 @@ final class RunAdvisor implements RunStep {
         }
         return seen;
     }
-    public String status(){return brain.model()+" · 第 "+j.recorder.calls+" 次请求";}
+    public String status(){return brain.model()+" · "+ModelTransport.status(answer);}
     String decision(){return result;}
     public void cancel(Minecraft m){if(answer!=null&&!answer.isDone())answer.cancel(true);}
     public boolean tick(Minecraft m){
@@ -78,19 +100,20 @@ final class RunAdvisor implements RunStep {
             context.put("threat",Combat.threat(m));context.put("food",Combat.foodCount(m));
             context.put("logs",count(m,"log"));context.put("planks",count(m,"planks"));
             context.put("stone",count(m,"stone_material"));context.put("furnaceNearby",Smelter.nearby(m));
-            context.put("tableNearby",Workshop.nearTable(m));context.put("recent",log.recent());
+            context.put("tableNearby",Workshop.nearTable(m));context.put("recent",log.recent(test.isEmpty()));
             context.put("choices",options);
             if(!test.isEmpty()){context.put("test",test);context.put("initial",log.baseline());context.put("inventoryChanges",log.changes());}
             log.calls++;log.write(m,j,"request",options.keySet());sent=System.nanoTime();
-            answer=brain.ask(PROMPT,JSON.toJson(context),96).orTimeout(45,TimeUnit.SECONDS);
+            String guidance=test.isEmpty()?PLAN+"then可用代号 "+String.join(",",new TreeSet<>(PREP)):TEST;
+            answer=brain.ask(BASE+guidance,JSON.toJson(context),128).orTimeout(45,TimeUnit.SECONDS);
             return false;
         }
         if(!answer.isDone())return false;
-        try{result=parse(answer.join(),options.keySet());}
+        try{result=parseReply(answer.join());}
         catch(RuntimeException ex){throw new IllegalStateException(Brain.problem(ex));}
         if(result==null)throw new IllegalStateException("模型未返回有效动作");
         j.aiDecisions++;j.lastAdvice=brain.model()+" → "+result;
-        j.recorder.write(m,j,"decision",Map.of("goal",result,"ms",(System.nanoTime()-sent)/1000000));
+        j.recorder.write(m,j,"decision",Map.of("goal",result,"then",planned(),"ms",(System.nanoTime()-sent)/1000000));
         j.event(m,j.lastAdvice);return true;
     }
 }

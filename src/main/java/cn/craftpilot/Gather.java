@@ -13,7 +13,10 @@ final class Gather implements RunStep {
     private int ticks, cooldown, digTicks, removed;
     private Navigator nav;
     private BlockPos trunk;
-    private boolean picking;
+    private DropPickup pickup;
+    private BlockPos cut;
+    private int waitDrop;
+    private final Set<Integer> missed=new HashSet<>();
     private int before;
     private BlockPos approach;
     private String message="寻找原木";
@@ -51,6 +54,7 @@ final class Gather implements RunStep {
     public boolean mining(){return digTicks>0;}
     public void cancel(Minecraft m){
         if(nav!=null)nav.cancel(m);
+        if(pickup!=null)pickup.cancel(m);
         if(digTicks>0 && m.gameMode!=null)m.gameMode.stopDestroyBlock();
         digTicks=0;
     }
@@ -110,23 +114,48 @@ final class Gather implements RunStep {
         int count=Workshop.count(m,"log");
         if(count>=want){cancel(m);return true;}
         if(p.isCreative())throw new IllegalStateException("采木需要生存模式的方块掉落");
-        if(p.getInventory().getFreeSlot()<0)throw new IllegalStateException("请留出背包空间");
+        if(p.getInventory().getFreeSlot()<0){
+            boolean room=false;
+            for(int i=0;i<36;i++){
+                var stack=p.getInventory().getItem(i);
+                if(SurvivalHands.item(stack).endsWith("_log")&&stack.getCount()<stack.getMaxStackSize()){room=true;break;}
+            }
+            if(!room)throw new IllegalStateException("请留出背包空间");
+        }
         if(++ticks>6000 || removed>want+2)throw new IllegalStateException("没有拾取到足够原木，暂停采集");
         if(cooldown>0){cooldown--;return false;}
-        if(picking && count>before){
-            if(nav!=null)nav.cancel(m);
-            nav=null;picking=false;
+        if(pickup!=null){
+            if(count>before){pickup.cancel(m);pickup=null;cut=null;cooldown=2;return false;}
+            try{
+                if(!pickup.tick(m)){message="拾取原木 · "+pickup.status();return false;}
+            }catch(IllegalStateException ex){
+                missed.add(pickup.item.getId());pickup.cancel(m);message=ex.getMessage();
+            }
+            pickup=null;cooldown=2;return false;
         }
+        if(cut!=null&&count>before)cut=null;
+        if(trunk==null&&nav==null){
+            var range=cut==null?p.getBoundingBox().inflate(5,3,5):new AABB(cut).inflate(4,8,4);
+            var nearest=m.level.getEntitiesOfClass(ItemEntity.class,range,e->e.isAlive()&&!missed.contains(e.getId())
+                &&SurvivalHands.item(e.getItem()).endsWith("_log")&&p.distanceToSqr(e)<121)
+                .stream().min(Comparator.comparingDouble(e->p.distanceToSqr(e))).orElse(null);
+            if(nearest!=null){
+                pickup=new DropPickup(nearest);before=count;message="追踪原木落点";return false;
+            }
+            if(cut!=null&&++waitDrop<=16){message="等待原木掉落";return false;}
+            cut=null;
+        }
+        if(nav==null&&!p.onGround())return false;
         if(nav!=null){
             try{
-                if(!nav.tick(m)){message=(traveling?"前往林地 · ":picking?"拾取 · ":"接近树干 · ")+nav.status();return false;}
-                if(!traveling && !picking && Sense.mineHit(m,trunk)==null){blocked.add(trunk);trunk=null;}
+                if(!nav.tick(m)){message=(traveling?"前往林地 · ":"接近树干 · ")+nav.status();return false;}
+                if(!traveling && Sense.mineHit(m,trunk)==null){blocked.add(trunk);trunk=null;}
             }catch(IllegalStateException ex){
                 nav.cancel(m);
                 if(blocked.size()>=8)throw ex;
                 if(trunk!=null)blocked.add(trunk);trunk=null;
             }
-            nav=null;cooldown=6;picking=traveling=false;return false;
+            nav=null;cooldown=6;traveling=false;return false;
         }
         if(trunk==null){
             trunk=nextTree(m);
@@ -139,17 +168,8 @@ final class Gather implements RunStep {
         if(digTicks==0)before=count;
         if(m.level.getBlockState(trunk).isAir()){
             m.gameMode.stopDestroyBlock();digTicks=0;removed++;
-            var pos=trunk;trunk=null;
-            var drops=m.level.getEntitiesOfClass(ItemEntity.class,new AABB(pos).inflate(2,5,2),
-                e->net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(e.getItem().getItem()).getPath().endsWith("_log"));
-            BlockPos dest=drops.isEmpty()?pos:drops.getFirst().blockPosition();
-            while(dest.getY()>p.blockPosition().getY() && m.level.getBlockState(dest.below()).isAir())dest=dest.below();
-            if(m.level.getBlockState(dest).isAir() && m.level.getBlockState(dest.above()).isAir()){
-                nav=new Navigator(dest,0);picking=true;
-            }else if(!p.blockPosition().closerThan(pos,1.8)){
-                nav=new Navigator(dest,1.45);picking=true;
-            }
-            cooldown=12;return false;
+            cut=trunk;trunk=null;waitDrop=0;message="等待原木掉落";
+            return false;
         }
         var hit=Sense.mineHit(m,trunk);
         if(hit==null || !Pilot.block(m,trunk).endsWith("_log") || !p.onGround() || ++digTicks>160)

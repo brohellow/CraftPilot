@@ -22,7 +22,7 @@ final class Panel extends Screen {
         input=addRenderableWidget(new EditBox(font,x,y,288,20,Component.literal("任务")));
         input.setMaxLength(240);input.setValue(old);input.setHint(Component.literal("例如 跑到坐标100,64,20 或 从零做石镐"));
         setInitialFocus(input);
-        button("从零做木镐",x,y+24,70,()->preset("从零做木镐并装备到第2格"));
+        button("技能示例",x,y+24,70,()->minecraft.gui.setScreen(new SkillBook()));
         button("从零做石镐",x+73,y+24,70,()->preset("从零做石镐并装备到第2格"));
         button("智能找树",x+146,y+24,69,()->preset("采集3块原木"));
         button("建造皇宫",x+218,y+24,70,()->preset("给我造一座带中轴院落、红墙金顶的中式皇宫。"));
@@ -37,6 +37,7 @@ final class Panel extends Screen {
         button("模型设置",x+188,y+101,100,()->minecraft.gui.setScreen(new ModelScreen()));
         info=ai?"模型  "+Pilot.brain.model()+"   /   "+URI.create(Pilot.brain.endpoint()).getHost():"请打开模型设置，检查地址和密钥";
     }
+    static Panel example(String example){previous=example;return new Panel();}
     private void preset(String s){input.setValue(s);setFocused(input);input.moveCursorToStart(false);}
     @Override public void removed(){if(input!=null)previous=input.getValue();super.removed();}
     private void run(int mode){
@@ -44,7 +45,7 @@ final class Panel extends Screen {
         if(s.isBlank()){info="请先输入任务";return;}
         if(SurvivalRun.matches(s)){minecraft.gui.setScreen(new RunScreen());return;}
         if(mode==0 && Action.local(s)==null && Directive.local(s).isEmpty()){
-            info="该目标需要 AI 执行，或使用「合成木镐」等指令";return;
+            info="请点「AI 执行」使用通用技能，回车仅执行本地口令";return;
         }
         onClose();
         if(mode==2)Pilot.mission(minecraft,s,true,true);
@@ -57,7 +58,7 @@ final class Panel extends Screen {
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float t){
         super.extractRenderState(g,mx,my,t);
         int x=width/2,y=height/2;
-        g.text(font,"方舟助手  /  0.5.1",x-144,y-94,0xff82efca);
+        g.text(font,"方舟助手  /  0.6.0",x-144,y-94,0xff82efca);
         g.text(font,"J 急停  ·  K 面板",x+144-font.width("J 急停  ·  K 面板"),y-94,0xfff6d594);
         g.centeredText(font,font.plainSubstrByWidth(info,288),x,y+54,0xff8ce5ff);
         g.centeredText(font,font.plainSubstrByWidth(Journal.unhealthy()?"记忆写入失败，请检查磁盘":Pilot.status,286),x,y+68,0xffe7edea);

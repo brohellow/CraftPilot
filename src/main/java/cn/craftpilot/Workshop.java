@@ -29,15 +29,18 @@ final class Workshop implements RunStep {
         "pickaxe","MMM/ S / S ", "axe","MM/MS/ S", "hoe","MM/ S/ S", "sword","M/M/S", "shovel","M/S/S");
     private static final Map<String,String> MATERIALS=Map.of(
         "wooden","planks","stone","stone_material","iron","iron_ingot","diamond","diamond","golden","gold_ingot","copper","copper_ingot");
-    private static final Map<String,Optional<Recipe>> BUILDING_RECIPES=new ConcurrentHashMap<>();
-    private record Recipe(String output,String material,String shape) {
+    private static final Map<String,Optional<Recipe>> GAME_RECIPES=new ConcurrentHashMap<>();
+    private record Recipe(String output,String material,String shape,Map<Character,String> ingredients) {
+        Recipe(String output,String material,String shape){this(output,material,shape,Map.of());}
         String ingredient(char c){
+            if(!ingredients.isEmpty())return ingredients.get(c);
             return switch(c){
                 case 'M' -> material;
                 case 'S' -> "stick";
                 case 'F' -> "feather";
                 case 'I' -> "iron_ingot";
                 case 'P' -> "blaze_powder";
+                case 'A' -> "apple";
                 default -> throw new IllegalArgumentException("未知配方符号 "+c);
             };
         }
@@ -63,6 +66,13 @@ final class Workshop implements RunStep {
             case "chest" -> new Recipe(id,"planks","MMM/M M/MMM");
             case "furnace" -> new Recipe(id,"stone_material","MMM/M M/MMM");
             case "torch" -> new Recipe(id,"fuel","M/S");
+            case "fishing_rod" -> new Recipe(id,"string","  S/ SM/S M");
+            case "shears" -> new Recipe(id,"iron_ingot"," M/M ");
+            case "iron_bars" -> new Recipe(id,"iron_ingot","MMM/MMM");
+            case "rail" -> new Recipe(id,"iron_ingot","M M/MSM/M M");
+            case "paper" -> new Recipe(id,"sugar_cane","MMM");
+            case "golden_apple" -> new Recipe(id,"gold_ingot","MMM/MAM/MMM");
+            case "hay_block" -> new Recipe(id,"wheat","MMM/MMM/MMM");
             case "ladder" -> new Recipe(id,"stick","M M/MMM/M M");
             case "bowl" -> new Recipe(id,"planks","M M/ M ");
             case "bow" -> new Recipe(id,"string"," SM/S M/ SM");
@@ -87,48 +97,62 @@ final class Workshop implements RunStep {
         String[] tool=id.split("_",2);
         if(tool.length==2 && MATERIALS.containsKey(tool[0]) && TOOL_SHAPES.containsKey(tool[1]))
             return new Recipe(id,MATERIALS.get(tool[0]),TOOL_SHAPES.get(tool[1]));
-        return BUILDING_RECIPES.computeIfAbsent(id,Workshop::readBuildingRecipe).orElse(null);
+        return GAME_RECIPES.computeIfAbsent(id,Workshop::readGameRecipe).orElse(null);
     }
-    /** Use the installed game's geometry for building recipes such as fences, signs and stairs.
-     * Only plain, single-material patterns with optional sticks are valid here. */
-    private static Optional<Recipe> readBuildingRecipe(String id){
-        if(!id.matches("[a-z_]+_(stairs|slab|wall|door|trapdoor|gate|sign|fence|button|pressure_plate|carpet|boat|shelf)"))
-            return Optional.empty();
+    // Read only ordinary grid recipes from the installed game. No downloaded scripts or copied game data.
+    private static String material(String name){
+        return switch(name){
+            case "#minecraft:planks"->"planks";
+            case "#minecraft:stone_crafting_materials","#minecraft:stone_tool_materials"->"stone_material";
+            case "#minecraft:logs","#minecraft:logs_that_burn"->"log";
+            default->{
+                if(!name.matches("minecraft:[a-z0-9_]+")||name.endsWith("_bucket")||name.endsWith("shulker_box")
+                        ||name.endsWith("bundle"))throw new IllegalArgumentException("材料需要单独处理");
+                yield name.substring(10);
+            }
+        };
+    }
+    private static Optional<Recipe> readGameRecipe(String id){
         try(var in=Workshop.class.getResourceAsStream("/data/minecraft/recipe/"+id+".json")){
             if(in==null)return Optional.empty();
             var json=JsonParser.parseReader(new InputStreamReader(in,StandardCharsets.UTF_8)).getAsJsonObject();
-            if(!json.get("type").getAsString().equals("minecraft:crafting_shaped")
-                || !json.getAsJsonObject("result").get("id").getAsString().equals("minecraft:"+id))return Optional.empty();
-            String material=null;
-            var symbols=new HashMap<Character,Character>();
-            symbols.put(' ',' ');
-            for(var key:json.getAsJsonObject("key").entrySet()){
-                if(!key.getValue().isJsonPrimitive() || key.getKey().length()!=1)return Optional.empty();
-                String value=key.getValue().getAsString().replaceFirst("^minecraft:","");
-                if(value.equals("stick"))symbols.put(key.getKey().charAt(0),'S');
-                else{
-                    if(!value.matches("[a-z_]+_planks|[a-z_]+_wool|cobblestone|cobbled_deepslate|blackstone|stone|stone_bricks|bricks|sandstone|smooth_stone|deepslate_tiles|deepslate_bricks|polished_blackstone"))
-                        return Optional.empty();
-                    if(material!=null && !material.equals(value))return Optional.empty();
-                    material=value;
-                    symbols.put(key.getKey().charAt(0),'M');
+            var result=json.getAsJsonObject("result");
+            if(!result.get("id").getAsString().equals("minecraft:"+id)||result.has("components"))return Optional.empty();
+            Map<Character,String> keys=new LinkedHashMap<>();
+            var pattern=new StringJoiner("/");
+            switch(json.get("type").getAsString()){
+                case "minecraft:crafting_shaped"->{
+                    for(var e:json.getAsJsonObject("key").entrySet()){
+                        if(e.getKey().length()!=1||" /".contains(e.getKey()))return Optional.empty();
+                        keys.put(e.getKey().charAt(0),material(e.getValue().getAsString()));
+                    }
+                    var rows=json.getAsJsonArray("pattern");
+                    if(rows.isEmpty()||rows.size()>3)return Optional.empty();
+                    for(var row:rows){
+                        String line=row.getAsString();
+                        if(line.isEmpty()||line.length()>3||line.length()!=rows.get(0).getAsString().length())return Optional.empty();
+                        for(char token:line.toCharArray())if(token!=' '&&!keys.containsKey(token))return Optional.empty();
+                        pattern.add(line);
+                    }
                 }
-            }
-            var rows=json.getAsJsonArray("pattern");
-            if(material==null || rows.isEmpty() || rows.size()>3)return Optional.empty();
-            var shape=new StringJoiner("/");
-            for(var row:rows){
-                String pattern=row.getAsString();
-                if(pattern.isEmpty() || pattern.length()>3 || pattern.length()!=rows.get(0).getAsString().length())return Optional.empty();
-                var line=new StringBuilder();
-                for(char token:pattern.toCharArray()){
-                    if(!symbols.containsKey(token))return Optional.empty();
-                    line.append(symbols.get(token));
+                case "minecraft:crafting_shapeless"->{
+                    var items=json.getAsJsonArray("ingredients");
+                    if(items.isEmpty()||items.size()>9)return Optional.empty();
+                    int width=items.size()<=4?2:3;
+                    for(int i=0;i<items.size();i+=width){
+                        var line=new StringBuilder();
+                        for(int k=i;k<i+width;k++){
+                            if(k>=items.size()){line.append(' ');continue;}
+                            char token=(char)('a'+k);line.append(token);keys.put(token,material(items.get(k).getAsString()));
+                        }
+                        pattern.add(line);
+                    }
                 }
-                shape.add(line.toString());
+                default->{return Optional.empty();}
             }
-            return Optional.of(new Recipe(id,material,shape.toString()));
-        }catch(Exception invalid){return Optional.empty();}
+            if(keys.isEmpty()||keys.containsValue(id))return Optional.empty();
+            return Optional.of(new Recipe(id,"",pattern.toString(),Map.copyOf(keys)));
+        }catch(Exception unsupported){return Optional.empty();}
     }
     static boolean supports(String item){
         try{return recipe(clean(item))!=null;}catch(IllegalStateException e){return false;}
@@ -158,7 +182,7 @@ final class Workshop implements RunStep {
         }
         return n;
     }
-    private static boolean plain(ItemStack s){return s.getCustomName()==null && !s.isEnchanted();}
+    private static boolean plain(ItemStack s){return s.getCustomName()==null && !s.isEnchanted() && s.getComponentsPatch().isEmpty();}
     private static Slot find(Minecraft m,AbstractContainerMenu menu,String id,boolean plainOnly){
         Slot best=null;
         for(Slot slot:menu.slots){
@@ -231,16 +255,28 @@ final class Workshop implements RunStep {
     private static Recipe nextRecipe(Minecraft m,String item){
         Recipe r=recipe(item);
         if(r==null)throw new IllegalStateException("缺少材料 "+item);
-        for(char token:new char[]{'S','F','I','P'}){
+        if(!r.ingredients.isEmpty()){
+            var required=new LinkedHashMap<String,Integer>();
+            for(char token:r.shape.toCharArray())if(token!=' '&&token!='/')required.merge(r.ingredient(token),1,Integer::sum);
+            for(var entry:required.entrySet()){
+                String id=entry.getKey();
+                if(quantity(m,id,true)>=entry.getValue())continue;
+                if(Set.of("stick","planks","paper","book","chest","crafting_table","redstone_torch","iron_bars").contains(id))
+                    return nextRecipe(m,id);
+                throw new IllegalStateException("缺少材料 "+id+"，需要 "+entry.getValue()+" 个");
+            }
+            return r;
+        }
+        for(char token:new char[]{'S','F','I','P','A'}){
             int required=r.need(token);
             if(required==0)continue;
             String ingredient=r.ingredient(token);
             if(required<=quantity(m,ingredient,true))continue;
-            if(recipe(ingredient)!=null)return nextRecipe(m,ingredient);
+            if(Set.of("stick","blaze_powder").contains(ingredient))return nextRecipe(m,ingredient);
             throw new IllegalStateException("缺少材料 "+ingredient+"，需要 "+required+" 个");
         }
         if(r.need('M')>quantity(m,r.material,true)){
-            if(recipe(r.material)!=null)return nextRecipe(m,r.material);
+            if(r.material.equals("planks")||r.material.endsWith("_planks"))return nextRecipe(m,r.material);
             if(r.material.equals("log")||r.material.endsWith("_log")||r.material.endsWith("_stem"))
                 throw new IllegalStateException("缺少原木，请采集后继续合成 "+item);
             throw new IllegalStateException("缺少材料 "+r.material+"，需要 "+r.need('M')+" 个");
@@ -358,7 +394,7 @@ final class Workshop implements RunStep {
             return finish(m);
         }
         if(count(m,target)>=amount)return finish(m);
-        if(recipe(target).bench() && owned==null){
+        if(owned==null&&(recipe(target).bench()||nextRecipe(m,target).bench())){
             var existing=table(m);
             if(existing!=null){
                 if(p.isShiftKeyDown())throw new IllegalStateException("请松开潜行键");

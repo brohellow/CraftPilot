@@ -14,6 +14,7 @@ final class ModelScreen extends Screen {
     private final Brain original=Pilot.brain==null?Brain.DEFAULT:Pilot.brain;
     private String secret=original.session(),env=original.keyEnv(),note="粘贴并获取会向上方地址发送 Key，请核对域名";
     private String address=original.endpoint(),selected=original.model();
+    private boolean compatible=original.compatible();
     private List<String> catalog=List.of();
     private CompletableFuture<String> pending;
     private CompletableFuture<List<String>> fetching;
@@ -37,6 +38,10 @@ final class ModelScreen extends Screen {
     }
     @Override protected void init(){
         int x=width/2-144,y=height/2-105;
+        addRenderableWidget(Button.builder(Component.literal(compatible?"兼容模式":"流式模式"),b->{
+            reset();compatible=!compatible;b.setMessage(Component.literal(compatible?"兼容模式":"流式模式"));
+            note=compatible?"云端将等待完整响应，保存后生效":"云端将按流接收，保存后生效";updateButtons();
+        }).bounds(x+208,y+2,80,20).build());
         var url=field("接口地址",address,x,y+27,288,512);
         model=field("模型 ID",selected,x,y+111,205,Brain.MODEL_LENGTH);
         model.setHint(Component.literal("从列表选择或手填模型 ID"));
@@ -69,7 +74,7 @@ final class ModelScreen extends Screen {
         refresh.active=idle;pick.active=idle&&!catalog.isEmpty();
         probe.active=save.active=idle&&!selected.isBlank();
     }
-    private Brain candidate(){return Brain.config(address,selected,env,original.maxSteps());}
+    private Brain candidate(){return Brain.config(address,selected,env,original.maxSteps()).compatibility(compatible);}
     private void paste(){
         try{
             if(!Brain.chatUrl(address).startsWith("https://")){note="先填 HTTPS 地址，本机可直接获取模型";return;}
@@ -130,7 +135,7 @@ final class ModelScreen extends Screen {
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float t){
         super.extractRenderState(g,mx,my,t);
         int x=width/2-144,y=height/2-105;
-        g.centeredText(font,"模型设置",width/2,y,0xff82efca);
+        g.text(font,"模型设置",x,y,0xff82efca);
         g.text(font,"接口 URL  ·  支持 /v1 或完整聊天接口",x,y+14,0xffe5eeff);
         String host;
         try{host=URI.create(Brain.chatUrl(address)).getHost();}catch(RuntimeException e){host="请填写正确的地址";}
@@ -138,7 +143,7 @@ final class ModelScreen extends Screen {
         g.text(font,font.plainSubstrByWidth("Key "+key+"  /  "+host,288),x,y+53,0xff8ce5ff);
         g.text(font,catalog.isEmpty()?"模型 ID  ·  可先获取列表":"模型 ID  ·  列表中有 "+catalog.size()+" 个模型",x,y+97,0xffe5eeff);
         g.centeredText(font,font.plainSubstrByWidth(note,288),width/2,y+138,0xffffcb82);
-        g.centeredText(font,"获取列表不发聊天请求，验证所选可能计费。",width/2,y+152,0xffbacacc);
+        g.centeredText(font,ModelTransport.last().isEmpty()?"获取列表不发聊天请求，验证所选可能计费。":font.plainSubstrByWidth(ModelTransport.last(),288),width/2,y+152,0xffbacacc);
         g.centeredText(font,"粘贴的 Key 仅本次游戏有效，更改地址需重填。",width/2,y+196,0xffbacacc);
     }
 }

@@ -26,11 +26,16 @@ final class Quarry implements RunStep {
         Map.entry("cobblestone",Set.of(Blocks.STONE)),
         Map.entry("stone_material",Set.of(Blocks.STONE,Blocks.DEEPSLATE,Blocks.BLACKSTONE)),
         Map.entry("raw_iron",Set.of(Blocks.IRON_ORE,Blocks.DEEPSLATE_IRON_ORE)),
+        Map.entry("raw_copper",Set.of(Blocks.COPPER_ORE,Blocks.DEEPSLATE_COPPER_ORE)),
+        Map.entry("redstone",Set.of(Blocks.REDSTONE_ORE,Blocks.DEEPSLATE_REDSTONE_ORE)),
+        Map.entry("lapis_lazuli",Set.of(Blocks.LAPIS_ORE,Blocks.DEEPSLATE_LAPIS_ORE)),
+        Map.entry("emerald",Set.of(Blocks.EMERALD_ORE,Blocks.DEEPSLATE_EMERALD_ORE)),
         Map.entry("raw_gold",Set.of(Blocks.GOLD_ORE,Blocks.DEEPSLATE_GOLD_ORE)),
         Map.entry("coal",Set.of(Blocks.COAL_ORE,Blocks.DEEPSLATE_COAL_ORE)),
         Map.entry("flint",Set.of(Blocks.GRAVEL)),Map.entry("gravel",Set.of(Blocks.GRAVEL)),
         Map.entry("diamond",Set.of(Blocks.DIAMOND_ORE,Blocks.DEEPSLATE_DIAMOND_ORE)),
         Map.entry("obsidian",Set.of(Blocks.OBSIDIAN)));
+    static boolean supports(String id){return TARGETS.containsKey(id);}
     private static final Set<Block> NATURAL=Set.of(Blocks.DIRT,Blocks.GRASS_BLOCK,Blocks.COARSE_DIRT,
         Blocks.ROOTED_DIRT,Blocks.PODZOL,Blocks.MYCELIUM,Blocks.STONE,Blocks.DEEPSLATE,Blocks.BLACKSTONE,
         Blocks.ANDESITE,Blocks.DIORITE,Blocks.GRANITE,Blocks.TUFF,Blocks.CLAY,Blocks.CALCITE,Blocks.NETHERRACK,
@@ -54,6 +59,7 @@ final class Quarry implements RunStep {
     private BlockPos behind;
     private boolean carriedLight;
     private Navigator nav;
+    private DropPickup collecting;
     private Workshop equip;
     private PoolCaster caster;
     private Search search;
@@ -101,6 +107,7 @@ final class Quarry implements RunStep {
     public boolean mining(){return digTicks>0;}
     public void cancel(Minecraft m) {
         lamps.cancel(m);
+        if(collecting!=null)collecting.cancel(m);
         if(nav!=null)nav.cancel(m);
         if(equip!=null)equip.cancel(m);
         if(caster!=null)caster.cancel(m);
@@ -263,15 +270,20 @@ final class Quarry implements RunStep {
         var q=drop;drop=null;
         var drops=m.level.getEntitiesOfClass(ItemEntity.class,new AABB(q).inflate(1.5,3,1.5),e->matchingDrop(e.getItem()));
         if(drops.isEmpty())return false;
-        var terrain=new Navigator.Terrain(m.level);
-        for(var e:drops) {
-            var b=e.blockPosition();
-            if(!terrain.stand(b) || b.equals(m.player.blockPosition()))continue;
-            if(!b.equals(route.peekFirst()) && b.distSqr(m.player.blockPosition())>2)continue;
-            if(!terrain.transition(b,m.player.blockPosition()))continue;
-            walk(b);return true;
+        var nearest=drops.stream().filter(e->e.isAlive()&&m.player.distanceToSqr(e)<12.25)
+            .min(Comparator.comparingDouble(e->m.player.distanceToSqr(e))).orElse(null);
+        if(nearest==null)return false;
+        collecting=new DropPickup(nearest,true);return true;
+    }
+    private void collect(Minecraft m){
+        var here=m.player.blockPosition();
+        if(m.player.onGround()&&!here.equals(trail.peekLast())){
+            behind=trail.peekLast();remember(here);steps++;route.clear();search=null;
         }
-        return false;
+        try{
+            if(Workshop.count(m,id)<amount&&!collecting.tick(m)){message=collecting.status();return;}
+        }catch(IllegalStateException ex){message="保持矿道安全，结束拾取";}
+        collecting.cancel(m);collecting=null;delay=2;
     }
     private void walk(BlockPos b) {
         walking=b.immutable();nav=new Navigator(walking,0);
@@ -558,8 +570,9 @@ final class Quarry implements RunStep {
         if(equip!=null){if(equip.tick(m))equip=null;return false;}
         if(dig!=null){mine(m);return false;}
         if(nav!=null){navigate(m);return false;}
+        if(collecting!=null){collect(m);return false;}
         if(!p.onGround())return false;
-        if(Pilot.run!=null && !limited && m.level.dimension()==net.minecraft.world.level.Level.OVERWORLD){
+        if((Pilot.run!=null||Pilot.job!=null) && !limited && m.level.dimension()==net.minecraft.world.level.Level.OVERWORLD){
             if(Workshop.usable(m,"torch")>0)carriedLight=true;
             if(lamps.tick(m,behind)){message=lamps.status();return false;}
             if(!returning && destination==null && carriedLight && Workshop.usable(m,"torch")==0 && MineLight.dark(m)){

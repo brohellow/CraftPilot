@@ -97,6 +97,7 @@ final class Smelter implements RunStep {
         return task;
     }
     private final String input,output;
+    static String output(String input){return RECIPES.get(input);}
     private final int amount;
     private FurnaceMenu owned;
     private BlockPos furnace;

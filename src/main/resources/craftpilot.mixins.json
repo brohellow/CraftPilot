@@ -1,2 +1,2 @@
-{"required":true,"package":"cn.craftpilot.mixin","compatibilityLevel":"JAVA_25","client":["TickMixin"],"injectors":{"defaultRequire":1}}
+{"required":true,"package":"cn.craftpilot.mixin","compatibilityLevel":"JAVA_25","client":["TickMixin","HookAccess"],"injectors":{"defaultRequire":1}}
 

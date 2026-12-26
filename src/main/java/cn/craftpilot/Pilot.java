@@ -83,7 +83,9 @@ public final class Pilot {
         stop(m,"更换任务");
         if(SurvivalRun.matches(goal)){m.gui.setScreen(new RunScreen());return;}
         if(m.player==null || m.level==null || goal.isBlank() || (ai && brain==null))return;
-        if(!Directive.local(goal).isEmpty() || (ai && !goal.equals(EXPLORE) && (Directive.building(goal) || goal.matches("(?is).*(木镐|寻路|合成|从零|白手起家|采集.*原木.*制作|做一把|制作|装备|快捷栏|工作台|前往|绕过|导航|背包|走到|换到|pickaxe|craft|equip|navigate|go to).*")))){
+        boolean control=Action.local(goal)!=null||goal.matches("(?is).*(左转|右转|转身|后退|前进|左移|右移|跳一下|跳跃|看向|往前走|向前走|向后走|朝向|放置方块|转视角|jump|turn left|turn right|move forward).*");
+        if(goal.matches("(?is).*(捡|拾取|掉落|采集|砍树|钓鱼|喂|收割|存入|取出|pickup|collect|harvest).*"))control=false;
+        if(!Directive.local(goal).isEmpty() || (ai&&Sense.solo(m)&&!goal.equals(EXPLORE)&&!control)){
             mission(m,goal,ai,false);return;
         }
         task=new Task(m,goal,ai);

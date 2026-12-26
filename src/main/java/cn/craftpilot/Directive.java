@@ -5,17 +5,29 @@ import java.util.regex.*;
 
 /** Only declarative, bounded operations are accepted from the model or skill library. */
 record Directive(String op,String item,int n,int x,int y,int z){
-    static final String PROMPT="""
-        将一个我的世界生存任务转为可执行的动作序列。输出纯 JSON {"steps":[...]}，最多 16 步，不要解释。
-        可用能力如下，只选择用户请求的动作和必要准备。
-        {"op":"walk","x":6,"y":0,"z":-2} 相对本步开始的脚下格导航。东+x，南+z，西-x，北-z。水平不超过24，竖直不超过6。
-        {"op":"gather","item":"log","n":3} 在附近找树、寻路、挖木并拾取，直到背包至少有 n 个原木。
-        {"op":"craft","item":"wooden_pickaxe","n":1} 自动使用已有材料，必要时会制作木板、木棍、工作台并摆放工作台。无需写子配方。
-        {"op":"equip","item":"wooden_pickaxe","n":1} 将已有物品换到第 n 格快捷栏并选中，n=1..9。
-        item 是英文原版物品ID，不带 minecraft:。支持 planks,stick,crafting_table,wooden_pickaxe,wooden_axe,stone_pickaxe,chest,furnace,torch 等。
-        数量 n 是背包内的目标总数。从零做一把木镐、木斧、木剑、石镐、石斧、石剑、熔炉、工作台或箱子只需一个 craft 步骤，会根据缺口自动补料，不要重复写前置工具；只有用户明确要砍树或从零开始才可添加 gather。
-        遇到建筑任务输出 {"steps":[{"op":"design"}]}。若无法实现，返回 {"steps":[]}，严禁伪造完成。
-        """;
+    static String prompt(String goal,boolean community){
+        var text=new StringBuilder("""
+            你控制 Minecraft 单人角色。按用户目标和当前状态规划，返回纯 JSON {"steps":[{"op":"craft","item":"stone_pickaxe","n":1}]}。
+            只输出必要动作，最多16步，一次给出可连续执行的步骤。item 为英文原版ID，n为整数1..64。没有可行方案返回 {"steps":[]}。
+            walk 使用相对脚下的 x,y,z 整数，东+x南+z，水平±24，垂直±6。find 用方块ID靠近48格内目标，床可写 bed。
+            gather log 至多16，pickup 物品ID捡掉落物，craft 物品ID自动补子配方和工作台，equip 物品ID n为快捷栏1..9。
+            craft 支持常用原版有序与无序配方，如书、床、船、红石火把、活塞、漏斗、指南针。需备好原料。捡地面物只用pickup，不能砍树代替。要求新捡时n为已有加新增，原木合计各种原木。
+            mine stone_material/coal/raw_iron/raw_copper/raw_gold/diamond/flint/gravel/obsidian/redstone/lapis_lazuli/emerald。
+            smelt 填原料ID log/raw_iron/raw_gold/raw_copper/beef/mutton/porkchop/chicken/rabbit/cod/salmon/potato/cobblestone/sand，需自有熔炉与燃料。
+            hunt food/feather/string/arrow/ender_pearl/blaze_rod。act 的item选 eat/defend/torch放火把/water装水/shore上岸/return返回矿道/retrieve取回熔炼物/sleep，n=1。
+            除特别说明外 n 为背包成品目标总数，考虑已有数量。只有用户授权才能采挖、战斗或改变世界。禁止命令、代码、编造坐标或完成状态。
+            """);
+        if(local(goal).stream().anyMatch(d->d.op().equals("waypoint")))text.append("用户已指定绝对坐标，请只输出一个op为user_waypoint的动作，不要返回数字或相对位移。");
+        if(community)text.append("farm 填目标作物小写ID，n为新增数，收割附近农田并尝试补种。follow 填生物ID，n为跟随秒数1..60。");
+        if(goal.matches("(?is).*(鱼|钓|喂|繁殖|动物|牲畜|fish|feed|breed).*"))
+            text.append("feed cow/sheep/pig/chicken/rabbit/goat/horse/donkey/llama/camel 喂食不同动物，fish fish 钓鱼，n=1..8。");
+        if(goal.matches("(?is).*(箱|桶|存入|取出|deposit|take|store|chest|barrel).*"))
+            text.append("deposit 或 take 仅存入或取出准星所指普通箱子或木桶，item 必须精确，n 是转移数。");
+        if(fromScratch(goal))text.append("从零做单个木石镐斧剑、工作台、箱子或熔炉时只要一个craft步骤，会自动补料。其他目标列出全部必要准备。");
+        if(goal.matches("(?is).*(火把|木炭|照明|charcoal|torch).*"))
+            text.append("制作火把用煤或木炭和木棍。无煤先做熔炉，保留原木作原料，planks作燃料，smelt log 目标为木炭总数，craft torch 每批4支。");
+        return text.toString();
+    }
     static Directive make(String op,String item,int n){return new Directive(op,item,n,0,0,0);}
     boolean valid(){
         if(op==null||item==null||!item.matches("[a-z0-9_]{0,48}"))return false;
@@ -26,10 +38,11 @@ record Directive(String op,String item,int n,int x,int y,int z){
             case "craft" -> n>=1&&n<=64&&Workshop.supports(item);
             case "equip" -> n>=1&&n<=9&&!item.isBlank();
             case "design" -> true;
-            default -> false;
+            default -> FieldSkills.valid(this);
         };
     }
-    static List<Directive> parse(String raw){
+    static List<Directive> parse(String raw){return parse(raw,"");}
+    static List<Directive> parse(String raw,String goal){
         JsonArray arr=JsonParser.parseString(raw).getAsJsonObject().getAsJsonArray("steps");
         if(arr==null || arr.size()>16 || arr.isEmpty())throw new IllegalArgumentException("任务无法分解为已支持的动作");
         var out=new ArrayList<Directive>();
@@ -38,10 +51,15 @@ record Directive(String op,String item,int n,int x,int y,int z){
             String op=o.get("op").getAsString();
             String item=o.has("item")?o.get("item").getAsString().replaceFirst("^minecraft:",""):"";
             Directive d=switch(op){
+                case "user_waypoint" -> {
+                    var user=local(goal);
+                    if(arr.size()!=1||user.size()!=1||!user.getFirst().op().equals("waypoint"))throw new IllegalArgumentException("未指定坐标");
+                    yield user.getFirst();
+                }
                 case "waypoint" -> throw new IllegalArgumentException("绝对坐标只能由本地口令指定");
                 case "walk" -> new Directive("walk","",0,Action.number(o,"x",-24,24),Action.number(o,"y",-6,6),Action.number(o,"z",-24,24));
                 case "design" -> make("design","",0);
-                default -> make(op,item,Action.number(o,"n",1,64));
+                default -> make(op,item,o.has("n")?Action.number(o,"n",1,64):1);
             };
             if(!d.valid() || (d.op.equals("design") && arr.size()!=1))throw new IllegalArgumentException("任务中有不支持的操作");
             out.add(d);
@@ -53,7 +71,7 @@ record Directive(String op,String item,int n,int x,int y,int z){
             || g.matches("(?is).*(建|造|盖|搭|修|设计|做).*(楼|殿|桥|塔|房|院|亭|住宅|花园|水榭|庄园|府邸|小镇|长城|教堂|城门|围墙|基地|港口|码头).*");
     }
     static boolean mayGather(String g){
-        return g.matches("(?is).*(砍树|原木|采木|伐木|收集木|从零|白手起家|空手|chop|harvest wood|gather (wood|logs)|from scratch).*")
+        return g.matches("(?is).*(砍树|原木|采木|伐木|收集木|砍木|木头|采集木|从零|白手起家|空手|chop|harvest wood|gather (wood|logs)|from scratch).*")
             && !g.matches("(?is).*(不要|不许|别|不砍|禁止|不能|不挖|不采|不破坏|不准|无需|只用|仅用|只使用|仅使用|已有材料|without|only|don't|do not).*");
     }
     static boolean fromScratch(String goal){

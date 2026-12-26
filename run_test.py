@@ -13,7 +13,7 @@ else:
  work.mkdir()
  (work/'mods').mkdir()
  (work/'player-id').write_text(uuid.uuid4().hex)
-mod=dest/'CraftPilot-0.5.1+26.2.jar'
+mod=dest/'CraftPilot-0.6.0+26.2.jar'
 shutil.copyfile(mod,work/'mods'/mod.name)
 if mode in ('smart','natural','lighting'):
  from deps import smart_loader

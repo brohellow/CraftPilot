@@ -38,7 +38,9 @@ final class MineLight {
             || !Blocks.TORCH.defaultBlockState().canSurvive(m.level,q))return null;
         return trace(m,floor,true);
     }
-    boolean tick(Minecraft m,BlockPos behind){
+    boolean placed(){return last!=null;}
+    boolean tick(Minecraft m,BlockPos behind){return tick(m,behind,false);}
+    boolean tick(Minecraft m,BlockPos behind,boolean explicit){
         if(cooldown>0){cooldown--;return false;}
         if(pending!=null){
             if(++wait>=4 && m.level.getBlockState(pending).is(Blocks.TORCH)
@@ -56,7 +58,7 @@ final class MineLight {
             cancel(m);cooldown=24;return false;
         }
         var p=m.player;var here=p.blockPosition();
-        if(!dark(m)||p.isShiftKeyDown()||p.isUsingItem()||Workshop.usable(m,"torch")==0
+        if(!explicit&&!dark(m)||p.isShiftKeyDown()||p.isUsingItem()||Workshop.usable(m,"torch")==0
             || last!=null && here.distSqr(last)<9 && m.level.getBlockState(last).is(Blocks.TORCH)){
             if(previous>=0)cancel(m);
             return false;

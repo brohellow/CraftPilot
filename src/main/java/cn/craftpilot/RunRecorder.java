@@ -63,7 +63,7 @@ final class RunRecorder {
         row.put("type",type);row.put("detail",detail);row.put("phase",j.phase);
         row.put("time",Instant.now().toString());row.put("model",model);row.put("request",calls);
         Journal.append(file,JSON.toJson(row));
-        if(Set.of("torch","result","failure","interrupted","transition").contains(type)){
+        if(Set.of("torch","pickup","result","failure","interrupted","transition").contains(type)){
             var sample=new LinkedHashMap<String,Object>();
             for(String k:List.of("type","detail","tick","inventoryDelta","light","openSky","placedThisSession","health","hunger","dimension"))
                 if(row.containsKey(k))sample.put(k,row.get(k));
@@ -71,7 +71,10 @@ final class RunRecorder {
             if(history.size()>8)history.removeFirst();
         }
     }
-    Object recent(){return history;}
+    Object recent(boolean brief){
+        if(!brief)return history;
+        return history.stream().skip(Math.max(0,history.size()-3)).map(entry->List.of(entry.get("type"),entry.get("detail"))).toList();
+    }
     Object changes(){return Map.of("increases",gained,"decreases",spent);}
     Object baseline(){return initial;}
 }

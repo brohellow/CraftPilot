@@ -8,7 +8,7 @@ import net.minecraft.world.effect.MobEffects;
 final class SprintLine {
     private final BlockPos goal;
     private final double radius;
-    private boolean sprintKey,forward,jumpKey;
+    private final Keys controls=new Keys();
     private int jumpAge=20,stall;
     private double best=Double.MAX_VALUE;
     private String mode="直行";
@@ -22,7 +22,10 @@ final class SprintLine {
     }
     // Sample the swept player footprint with a margin for travel between samples.
     static boolean clear(Navigator.Grid grid,double x,double z,BlockPos goal,double range,boolean jump){
-        double dx=goal.getX()+.5-x,dz=goal.getZ()+.5-z;
+        return clear(grid,x,z,goal.getX()+.5-x,goal.getZ()+.5-z,goal.getY(),range,jump);
+    }
+    static boolean clear(Navigator.Grid grid,double x,double z,double dx,double dz,int y,double range,boolean jump){
+
         double distance=Math.hypot(dx,dz);
         int samples=Math.max(1,(int)Math.ceil(Math.min(range,distance)*5));
         double scale=Math.min(1,range/Math.max(.001,distance))/samples;
@@ -33,25 +36,29 @@ final class SprintLine {
             if(i>0&&a==prevX&&b==prevZ&&u==prevU&&v==prevV)continue;
             prevX=a;prevZ=b;prevU=u;prevV=v;
             for(int xx=a;xx<=u;xx++)for(int zz=b;zz<=v;zz++){
-                BlockPos q=new BlockPos(xx,goal.getY(),zz);
+                BlockPos q=new BlockPos(xx,y,zz);
                 if(!grid.stand(q) || jump&&(!grid.open(q.above(2))||!grid.open(q.above(3))))return false;
             }
         }
         return true;
     }
-    private void keys(Minecraft m,boolean walk,boolean run,boolean jump){
-        if(walk||forward)m.options.keyUp.setDown(walk);
-        if(jump||jumpKey)m.options.keyJump.setDown(jump);
-        forward=walk;jumpKey=jump;
-        var key=m.options.keySprint;
-        if(run && !key.isDown()){key.setDown(true);sprintKey=true;}
-        if(!run && sprintKey){
-            if(key.isDown())key.setDown(m.options.toggleSprint().get());
-            sprintKey=false;
-            if(m.player!=null)m.player.setSprinting(false);
+    static final class Keys {
+        private boolean sprintKey,forward,jumpKey;
+        void set(Minecraft m,boolean walk,boolean run,boolean jump){
+            if(walk||forward)m.options.keyUp.setDown(walk);
+            if(jump||jumpKey)m.options.keyJump.setDown(jump);
+            forward=walk;jumpKey=jump;
+            var key=m.options.keySprint;
+            if(run && !key.isDown()){key.setDown(true);sprintKey=true;}
+            if(!run && sprintKey){
+                if(key.isDown())key.setDown(m.options.toggleSprint().get());
+                sprintKey=false;
+                if(m.player!=null)m.player.setSprinting(false);
+            }
         }
+        void stop(Minecraft m){set(m,false,false,false);}
     }
-    void stop(Minecraft m){keys(m,false,false,false);}
+    void stop(Minecraft m){controls.stop(m);}
     String status(){return mode+" · 剩余约 "+Math.round(best)+" 格";}
     boolean advance(Minecraft m,Navigator.Grid grid){
         var p=m.player;
@@ -67,7 +74,7 @@ final class SprintLine {
             && p.getFoodData().getFoodLevel()>=14 && p.getDeltaMovement().horizontalDistance()>.1
             && clear(grid,p.getX(),p.getZ(),goal,7,true);
         if(jump)jumpAge=0;
-        keys(m,true,run,jump);
+        controls.set(m,true,run,jump);
         mode=!run?"步行接近":jump||!p.onGround()?"疾跑跳跃":"疾跑";
         return true;
     }

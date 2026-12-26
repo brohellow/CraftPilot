@@ -30,7 +30,15 @@ final class Navigator implements RunStep {
     private SprintLine straight;
     private boolean checkedLine;
     private CheesecakeWalk remote;
-    private boolean tried;
+    private boolean tried,localRoute;
+    // Follow a short, already checked route. Never start a second search or an external process.
+    static Navigator localRoute(Minecraft m,List<BlockPos> path){
+        var nav=new Navigator(path.getLast(),0);
+        nav.localRoute=true;nav.from=m.player.blockPosition();
+        nav.route.addAll(path);
+        if(distanceXZ(m.player.getX(),m.player.getZ(),nav.from)>.19)nav.route.addFirst(nav.from);
+        return nav;
+    }
     static boolean enhanced(){
         return net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("cheesecake");
     }
@@ -73,6 +81,7 @@ final class Navigator implements RunStep {
     }
 
     private boolean replan(Minecraft m, boolean stalled) {
+        if(localRoute)return fail(m,"短路受阻");
         if (stalled && from != null && !route.isEmpty() && !from.equals(route.peek()))
             blocked.add(new Edge(from, route.peek()));
         cancel(m);
@@ -98,7 +107,8 @@ final class Navigator implements RunStep {
         jumpAge++;
 
         Terrain grid = new Terrain(world);
-        if (p.onGround() && here.distSqr(destination) <= radius * radius && grid.stand(here)) {
+        if (p.onGround() && here.distSqr(destination) <= radius * radius && grid.stand(here)
+                && (!localRoute||distanceXZ(p.getX(),p.getZ(),here)<=.19)) {
             releaseEngine(m);
             keys(m, false, false);
             message = "正在停步";
@@ -130,6 +140,7 @@ final class Navigator implements RunStep {
         }
 
         if (route.isEmpty()) {
+            if(localRoute)return fail(m,"短路线已变化");
             keys(m, false, false);
             if (!p.onGround() || p.getDeltaMovement().horizontalDistance() > 0.06) return false;
             if (!grid.stand(here)) return fail(m,"起点不是安全的完整地面");
@@ -275,13 +286,16 @@ final class Navigator implements RunStep {
         }
 
         List<BlockPos> step(Grid grid,int budget) {
+            return step(grid,budget,a->a.distSqr(goal)<=radius*radius);
+        }
+        List<BlockPos> step(Grid grid,int budget,java.util.function.Predicate<BlockPos> reached) {
             while (!open.isEmpty() && visited < MAX_NODES) {
                 if (budget-- <= 0) return null;
                 var node=open.remove();
                 BlockPos a=node.pos;
                 if (node.cost!=best.get(a)) continue;
                 visited++;
-                if (a.distSqr(goal)<=radius*radius) {
+                if (reached.test(a)) {
                     var path=new ArrayList<BlockPos>();
                     for (var n=node;n.parent!=null;n=n.parent) path.add(n.pos);
                     Collections.reverse(path);

@@ -9,7 +9,9 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 
-record Brain(String endpoint,String model, String keyEnv, int maxSteps) {
+record Brain(String endpoint,String model, String keyEnv, int maxSteps,boolean compatible) {
+    Brain(String endpoint,String model,String keyEnv,int maxSteps){this(endpoint,model,keyEnv,maxSteps,false);}
+    Brain compatibility(boolean value){return new Brain(endpoint,model,keyEnv,maxSteps,value);}
     private static final Gson JSON=new Gson();
     private static final HttpClient HTTP=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6))
         .followRedirects(HttpClient.Redirect.NEVER).build();
@@ -74,7 +76,7 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps) {
             Files.writeString(file,JSON.toJson(DEFAULT),StandardOpenOption.CREATE_NEW);
         }
         Brain b=JSON.fromJson(Files.readString(file),Brain.class);
-        return config(b.endpoint,b.model,b.keyEnv,b.maxSteps);
+        return config(b.endpoint,b.model,b.keyEnv,b.maxSteps).compatibility(b.compatible);
     }
     void save(Path file) throws java.io.IOException{
         Files.createDirectories(file.getParent());
@@ -95,13 +97,18 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps) {
             case "missing" -> "请在模型设置中填写 API Key";
             case "HTTP 401","HTTP 403" -> "密钥或访问权限无效 · "+code;
             case "HTTP 404" -> "请检查接口地址和模型名 · 404";
+            case "incomplete" -> "模型输出被截断，已暂停";
+            case "HTTP 400","HTTP 422" -> "接口不接受请求格式，可尝试兼容模式";
             case "HTTP 429" -> "调用过快或额度不足 · 429";
             default -> code.matches("HTTP [0-9]{3}")?"模型服务返回 "+code:"模型返回格式不匹配";
         };
     }
     CompletableFuture<Action> next(String goal,JsonObject state,List<String> history) {
         String input=JSON.toJson(Map.of("goal",goal,"observation",state,"history",history.subList(Math.max(0,history.size()-6),history.size())));
-        return ask(PROMPT,input,96).thenApply(Action::parse);
+        var raw=ask(PROMPT,input,96);
+        var parsed=raw.thenApply(Action::parse);
+        parsed.whenComplete((a,error)->{if(parsed.isCancelled())raw.cancel(true);});
+        return parsed;
     }
     CompletableFuture<String> ask(String prompt,String input,int limit){
         return send(prompt,input,limit,key());
@@ -127,7 +134,7 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps) {
         boolean ollama=endpoint.endsWith("/api/chat");
         var data=new LinkedHashMap<String,Object>();
         data.put("model",model);
-        data.put("stream",false);
+        data.put("stream",!ollama&&!compatible);
         if(ollama) {
             data.put("think",false);
             data.put("options",Map.of("temperature",0,"num_predict",limit));
@@ -139,13 +146,6 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps) {
         var req=HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(limit>96?180:60))
             .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body));
         if(!key.isBlank())req.header("Authorization","Bearer "+key);
-        return HTTP.sendAsync(req.build(),HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)).thenApply(r->{
-            if(r.statusCode()!=200)throw new IllegalStateException("HTTP "+r.statusCode());
-            JsonObject response=JsonParser.parseString(r.body()).getAsJsonObject();
-            JsonObject message=(ollama ? response : response.getAsJsonArray("choices").get(0).getAsJsonObject()).getAsJsonObject("message");
-            String content=message.get("content").getAsString().strip();
-            if(content.isEmpty()||content.length()>100000)throw new IllegalStateException("format");
-            return (content.replaceFirst("^```(?:json)?\\s*","").replaceFirst("\\s*```$",""));
-        });
+        return ModelTransport.request(HTTP,req.build(),model,body.getBytes(StandardCharsets.UTF_8).length,ollama,limit>96?180:60);
     }
 }
