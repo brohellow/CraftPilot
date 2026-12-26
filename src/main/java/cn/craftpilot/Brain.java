@@ -111,7 +111,10 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps,boolean c
         return parsed;
     }
     CompletableFuture<String> ask(String prompt,String input,int limit){
-        return send(prompt,input,limit,key());
+        return ask(prompt,input,limit,limit==1800?"建筑":limit==600?"规划":"动作");
+    }
+    CompletableFuture<String> ask(String prompt,String input,int limit,String kind){
+        return send(prompt,input,limit,key(),kind);
     }
     static CompletableFuture<List<String>> models(String url,String env,String draft){
         String endpoint=chatUrl(url);
@@ -126,15 +129,16 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps,boolean c
     }
     CompletableFuture<String> probe(String draft){
         return send("Output only this JSON object: {\"goal\":\"progress\"}","Connection test",96,
-            SESSION.equals(keyEnv)?draft:key()).orTimeout(45,TimeUnit.SECONDS);
+            SESSION.equals(keyEnv)?draft:key(),"连通验证").orTimeout(45,TimeUnit.SECONDS);
     }
-    private CompletableFuture<String> send(String prompt,String input,int limit,String key){
+    private CompletableFuture<String> send(String prompt,String input,int limit,String key,String kind){
         if(!validKey(key))
             return CompletableFuture.failedFuture(new IllegalArgumentException("missing"));
         boolean ollama=endpoint.endsWith("/api/chat");
         var data=new LinkedHashMap<String,Object>();
         data.put("model",model);
         data.put("stream",!ollama&&!compatible);
+        if(!ollama&&!compatible)data.put("max_tokens",Math.max(256,limit*2));
         if(ollama) {
             data.put("think",false);
             data.put("options",Map.of("temperature",0,"num_predict",limit));
@@ -146,6 +150,6 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps,boolean c
         var req=HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(limit>96?180:60))
             .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body));
         if(!key.isBlank())req.header("Authorization","Bearer "+key);
-        return ModelTransport.request(HTTP,req.build(),model,body.getBytes(StandardCharsets.UTF_8).length,ollama,limit>96?180:60);
+        return ModelTransport.request(HTTP,req.build(),model,body.getBytes(StandardCharsets.UTF_8).length,ollama,limit>96?180:60,kind);
     }
 }

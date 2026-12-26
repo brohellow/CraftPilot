@@ -170,7 +170,7 @@ final class Quarry implements RunStep {
         supports.add(q.below());
     }
     private static boolean safeFloor(Minecraft m,BlockPos q) {
-        if(!m.level.isInWorldBounds(q) || !m.level.isLoaded(q) || !m.level.getWorldBorder().isWithinBounds(q))return false;
+        if(Atlas.forbidden(q)||!m.level.isInWorldBounds(q) || !m.level.isLoaded(q) || !m.level.getWorldBorder().isWithinBounds(q))return false;
         var s=m.level.getBlockState(q);
         return s.isCollisionShapeFullBlock(m.level,q) && s.getFluidState().isEmpty()
             && !s.hasBlockEntity() && !s.is(Blocks.MAGMA_BLOCK) && !s.is(Blocks.POWDER_SNOW)
@@ -178,9 +178,10 @@ final class Quarry implements RunStep {
             && !s.is(Blocks.SLIME_BLOCK) && !s.is(Blocks.HONEY_BLOCK);
     }
     private boolean allowed(Minecraft m,BlockPos q) {
-        if(!m.level.isInWorldBounds(q) || !m.level.isLoaded(q) || !m.level.getWorldBorder().isWithinBounds(q)
+        if(Atlas.forbidden(q)||!m.level.isInWorldBounds(q) || !m.level.isLoaded(q) || !m.level.getWorldBorder().isWithinBounds(q)
             || supports.contains(q) || q.equals(m.player.blockPosition().below()))return false;
         var s=m.level.getBlockState(q);
+        if(Control.cfg.mineMode==1&&!limited&&destination==null&&!targets.contains(s.getBlock()))return false;
         if(s.hasBlockEntity() || (!NATURAL.contains(s.getBlock()) && !UNDERGROWTH.contains(s.getBlock()) && !targets.contains(s.getBlock())
             && !(destination!=null && STRONGHOLD.contains(s.getBlock()))))return false;
         if(m.level.getBlockState(q.above()).getBlock() instanceof FallingBlock)return false;
@@ -201,7 +202,7 @@ final class Quarry implements RunStep {
         boolean pick=state.requiresCorrectToolForDrops();
         for(int i=0;i<36;i++) {
             var stack=inv.getItem(i);String name=item(stack);
-            if(stack.isEmpty() || stack.isEnchanted() || stack.getCustomName()!=null)continue;
+            if(stack.isEmpty() || Vitals.worn(stack) || stack.isEnchanted() || stack.getCustomName()!=null)continue;
             if(pick ? !name.endsWith("_pickaxe") || !stack.isCorrectToolForDrops(state) : !name.endsWith("_shovel"))continue;
             int value=switch(name.split("_",2)[0]) {
                 case "wooden" -> 1;
@@ -242,7 +243,13 @@ final class Quarry implements RunStep {
     private void mine(Minecraft m) {
         var state=m.level.getBlockState(dig);
         if(state.isAir()) {
-            if(targets.contains(original))drop=dig;
+            if(targets.contains(original)){
+                drop=dig;
+                for(var side:Direction.values()){
+                    var other=dig.relative(side);
+                    if(targets.contains(m.level.getBlockState(other).getBlock())&&allowed(m,other)&&!linked.contains(other)&&linked.size()<24)linked.add(other);
+                }
+            }
             stopDig(m);delay=drop!=null?12:3;return;
         }
         if(!state.is(original) || !m.player.onGround() || !exposed(m,dig))
@@ -290,7 +297,7 @@ final class Quarry implements RunStep {
     }
     private void navigate(Minecraft m) {
         try {
-            if(!nav.tick(m)){message=(returning?"沿矿道返回 · ":"步入矿道 · ")+nav.status();return;}
+            if(!nav.tick(m)){message=(returning?(Control.cfg.side?"沿矿道返回 · 留意左侧火把 · ":"沿矿道返回 · "):"步入矿道 · ")+nav.status();return;}
         }catch(IllegalStateException ex) {
             nav.cancel(m);nav=null;
             if(returning) {
@@ -377,7 +384,13 @@ final class Quarry implements RunStep {
         if(++failures>28)throw new IllegalStateException("无法清出双向通行的安全矿道");
         return false;
     }
+    private final Deque<BlockPos> linked=new ArrayDeque<>();
     private boolean closeOre(Minecraft m) {
+        while(!linked.isEmpty()){
+            var v=linked.removeFirst();
+            if(v.getY()<m.player.blockPosition().getY()||!targets.contains(m.level.getBlockState(v).getBlock())||!exposed(m,v))continue;
+            startDig(m,v);return true;
+        }
         var here=m.player.blockPosition();
         for(var q:BlockPos.withinManhattan(here,1,3,1)) {
             if(Math.abs(q.getX()-here.getX())+Math.abs(q.getZ()-here.getZ())!=1
@@ -449,6 +462,7 @@ final class Quarry implements RunStep {
                 vein=nearest(m,here);
                 if(vein!=null)search=new Search(m,here,vein,0,true);
                 else {
+                    if(Control.cfg.mineMode==1&&!limited)throw new IllegalStateException("仅采自然暴露矿物，附近未见目标");
                     if(localCoal)throw new IllegalStateException("煤矿不可达，改用木炭");
                     if(limited)throw new IllegalStateException("附近没有可安全开采的石料，请靠近石坡后继续");
                     int level=switch(id) {
@@ -459,13 +473,15 @@ final class Quarry implements RunStep {
                     };
                     int down=Math.clamp(here.getY()-level,0,8);
                     var dir=DIR[(steps/24+failures)%4];
+                    if(Control.cfg.mineMode==2)dir=DIR[(steps/64+failures)%4];
+                    if(Control.cfg.mineMode==3){down=0;dir=DIR[(steps/8+failures)%4];}
                     var goal=here.relative(dir,8).below(down);
                     search=new Search(m,here,goal,1.5,false);
                 }
             }
         }
         message=destination==null?"规划采矿路线 · "+id:"规划前往目标的安全阶梯";
-        var path=search.step(m);
+        long started=System.nanoTime();var path=search.step(m);Perf.record(m,"mine",started,search.visited);
         if(path==null)return;
         search=null;
         if(path.isEmpty()) {
@@ -574,6 +590,7 @@ final class Quarry implements RunStep {
         if(!p.onGround())return false;
         if((Pilot.run!=null||Pilot.job!=null) && !limited && m.level.dimension()==net.minecraft.world.level.Level.OVERWORLD){
             if(Workshop.usable(m,"torch")>0)carriedLight=true;
+            lamps.returning(returning);
             if(lamps.tick(m,behind)){message=lamps.status();return false;}
             if(!returning && destination==null && carriedLight && Workshop.usable(m,"torch")==0 && MineLight.dark(m)){
                 message="火把用尽，返回营地补给";return goHome(m);

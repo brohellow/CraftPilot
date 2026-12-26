@@ -18,6 +18,9 @@ final class Navigator implements RunStep {
         Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST
     };
     private static final int MAX_NODES = 8192, MAX_TICKS = 2400, MAX_REPLANS = 4;
+    private Terrain memo;
+    static List<BlockPos> preview=List.of();
+    static long updated;
     private final BlockPos destination;
     private final double radius;
     private final Set<Edge> blocked = new HashSet<>();
@@ -25,6 +28,8 @@ final class Navigator implements RunStep {
     private Search search;
     private ClientLevel world;
     private BlockPos from;
+    private BlockPos previous,penultimate;
+    private int reversals,collisions;
     private int ticks, replans, legTicks, settled, airborne, jumpAge = 20;
     private boolean forward, jumping;
     private SprintLine straight;
@@ -84,7 +89,16 @@ final class Navigator implements RunStep {
         if(localRoute)return fail(m,"短路受阻");
         if (stalled && from != null && !route.isEmpty() && !from.equals(route.peek()))
             blocked.add(new Edge(from, route.peek()));
+        if(stalled){
+            var q=m.player.blockPosition();var f=q.relative(m.player.getDirection());
+            for(var b:List.of(f,f.above(),f.below()))blocked.add(new Edge(q,b));
+            if(penultimate!=null&&q.distSqr(penultimate)<=2)blocked.add(new Edge(q,penultimate));
+            tried=checkedLine=true;
+            if(Pilot.run!=null)Pilot.run.j.recorder.write(m,Pilot.run.j,"stuck",replans+1);
+            if(Pilot.job!=null)Pilot.job.event("stuck",replans+1);
+        }
         cancel(m);
+        collisions=reversals=0;previous=penultimate=null;
         settled = legTicks = 0;
         if (++replans > MAX_REPLANS) return fail(m, "道路多次受阻，已停止寻路");
         message = "道路受阻，正在重新寻路 " + replans + "/" + MAX_REPLANS;
@@ -106,7 +120,8 @@ final class Navigator implements RunStep {
             return fail(m,"脚下落差异常，停止寻路");
         jumpAge++;
 
-        Terrain grid = new Terrain(world);
+        if(memo==null||memo.world!=world)memo=new Terrain(world);
+        Terrain grid=memo;
         if (p.onGround() && here.distSqr(destination) <= radius * radius && grid.stand(here)
                 && (!localRoute||distanceXZ(p.getX(),p.getZ(),here)<=.19)) {
             releaseEngine(m);
@@ -123,6 +138,14 @@ final class Navigator implements RunStep {
         }
         settled = 0;
 
+        if(p.onGround()&&(remote!=null||straight!=null||forward)){
+            if(!here.equals(previous)){
+                reversals=here.equals(penultimate)?reversals+1:0;
+                penultimate=previous;previous=here;
+            }
+            collisions=p.horizontalCollision&&p.getDeltaMovement().horizontalDistance()<.035?collisions+1:0;
+            if(reversals>=3||collisions>=12)return replan(m,true);
+        }
         // Keep precise short approaches and the final stop under local control.
         if(straight!=null){
             if(straight.advance(m,grid)){message=straight.status();return false;}
@@ -157,7 +180,7 @@ final class Navigator implements RunStep {
                     return false;
                 }
             }
-            if(!tried && here.distSqr(destination)>=36 && !p.isCreative() && Sense.solo(m) && enhanced()){
+            if(!tried && here.distSqr(destination)>=36 && !p.isCreative() && Sense.solo(m) && !Atlas.restricted() && enhanced()){
                 tried=true;
                 try{
                     remote=new CheesecakeWalk(destination,radius);
@@ -175,7 +198,9 @@ final class Navigator implements RunStep {
             if (search == null || !search.start.equals(here))
                 search = new Search(here, destination, radius, blocked);
             message = "正在寻找安全路线 · 已检查 " + search.visited + " 格";
-            var path = search.step(grid, 160);
+            long start=System.nanoTime();
+            var path = search.step(grid, 96);
+            Perf.record(m,"walk",start,search.visited);
             if (path == null) return false;
             if (path.isEmpty()) return fail(m,"在已加载地形内没有找到安全步行路线");
             search = null;
@@ -186,6 +211,7 @@ final class Navigator implements RunStep {
             legTicks = 0;
         }
 
+        if(Control.cfg.route&&ticks%4==0){preview=route.stream().limit(24).toList();updated=System.currentTimeMillis();}
         BlockPos next = route.peek();
         if (!grid.stand(next) || !grid.transition(from,next)) return replan(m,false);
         if (++legTicks > 48 || here.distSqr(next)>9) return replan(m,true);
@@ -202,7 +228,7 @@ final class Navigator implements RunStep {
 
         // Coast to the centre before turning. Jump only on an upwards edge;
         // repeated jump taps in creative mode can toggle flight.
-        boolean up = next.getY() > from.getY() && p.getY() < next.getY()-.01;
+        boolean up = next.getY()+grid.offset(next)-p.getY()>.60;
         boolean jump = up && p.onGround() && jumpAge >= 12;
         if (jump) jumpAge = 0;
         double along = (velocity.x*dx+velocity.z*dz)/Math.max(.001,dist);
@@ -235,7 +261,30 @@ final class Navigator implements RunStep {
         }
     }
 
-    record Terrain(ClientLevel world) implements Grid {
+    static final class Terrain implements Grid {
+        final ClientLevel world;
+        private record Footing(Object floor,Object feet,Object head,Object high,boolean usable){}
+        private final Map<BlockPos,Footing> safe=new HashMap<>();
+        Terrain(ClientLevel w){world=w;}
+        private boolean slab(BlockPos pos){
+            var s=world.getBlockState(pos);
+            return s.getBlock() instanceof net.minecraft.world.level.block.SlabBlock&&s.getFluidState().isEmpty()
+                &&s.getValue(net.minecraft.world.level.block.SlabBlock.TYPE)==net.minecraft.world.level.block.state.properties.SlabType.BOTTOM;
+        }
+        private double offset(BlockPos pos){
+            if(slab(pos))return .5;
+            var s=world.getBlockState(pos);
+            if(s.getBlock() instanceof net.minecraft.world.level.block.CarpetBlock||s.is(Blocks.SNOW)
+                ||s.getBlock() instanceof net.minecraft.world.level.block.TrapDoorBlock&&!s.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN)){
+                var shape=s.getCollisionShape(world,pos);
+                if(!shape.isEmpty()&&shape.min(Direction.Axis.Y)==0)return shape.max(Direction.Axis.Y);
+            }
+            return 0;
+        }
+        public boolean transition(BlockPos a,BlockPos b){
+            double step=b.getY()-a.getY()+offset(b)-offset(a);
+            return step<=1&&step>=-1.01&&Grid.super.transition(a,b);
+        }
         private static final Set<Block> AVOID = Set.of(
             Blocks.MAGMA_BLOCK, Blocks.CACTUS, Blocks.CAMPFIRE, Blocks.SOUL_CAMPFIRE,
             Blocks.ICE, Blocks.BLUE_ICE, Blocks.PACKED_ICE, Blocks.FROSTED_ICE,
@@ -243,6 +292,11 @@ final class Navigator implements RunStep {
         @Override public boolean open(BlockPos q) {
             if (!world.isInWorldBounds(q) || !world.isLoaded(q)) return false;
             var state=world.getBlockState(q);
+            if((state.getBlock() instanceof net.minecraft.world.level.block.TrapDoorBlock||state.getBlock() instanceof net.minecraft.world.level.block.DoorBlock)
+                &&state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN)&&state.getFluidState().isEmpty()){
+                var center=new net.minecraft.world.phys.AABB(.195,0,.195,.805,1,.805);
+                return state.getCollisionShape(world,q).toAabbs().stream().noneMatch(center::intersects);
+            }
             if(state.isAir()||state.is(Blocks.NETHER_PORTAL))return true;
             return state.getFluidState().isEmpty()&&!state.hasBlockEntity()&&!AVOID.contains(state.getBlock())
                 &&!state.is(Blocks.FIRE)&&!state.is(Blocks.SOUL_FIRE)&&!state.is(Blocks.WITHER_ROSE)
@@ -251,9 +305,29 @@ final class Navigator implements RunStep {
                 &&state.getCollisionShape(world,q).isEmpty();
         }
         @Override public boolean stand(BlockPos q) {
-            if (!world.getWorldBorder().isWithinBounds(q) || !open(q) || !open(q.above())) return false;
+            if(!world.isLoaded(q)||!world.getWorldBorder().isWithinBounds(q)||Atlas.forbidden(q)||Pilot.crew!=null&&Pilot.crew.center.distSqr(q)>256)return false;
+            var floor=world.getBlockState(q.below());var feet=world.getBlockState(q);
+            var head=world.getBlockState(q.above());var high=world.getBlockState(q.above(2));
+            var old=safe.get(q);
+            if(old!=null&&old.floor==floor&&old.feet==feet&&old.head==head&&old.high==high)return old.usable;
+            boolean ok=check(q);
+            if(safe.size()>=2048)safe.clear();
+            safe.put(q.immutable(),new Footing(floor,feet,head,high,ok));return ok;
+        }
+        private boolean check(BlockPos q){
+            if(Pilot.crew!=null&&Pilot.crew.center.distSqr(q)>256)return false;
+            var feet=world.getBlockState(q);
+            if(offset(q)>0&&feet.getFluidState().isEmpty())
+                return open(q.above())&&open(q.above(2))&&(slab(q)||feet.getBlock() instanceof net.minecraft.world.level.block.TrapDoorBlock||
+                    world.getBlockState(q.below()).isFaceSturdy(world,q.below(),Direction.UP)&&!AVOID.contains(world.getBlockState(q.below()).getBlock()));
+            if (Atlas.forbidden(q)||!world.getWorldBorder().isWithinBounds(q) || !open(q) || !open(q.above())) return false;
             var floor=q.below();
             var state=world.getBlockState(floor);
+            if(state.getBlock() instanceof net.minecraft.world.level.block.TrapDoorBlock&&state.getFluidState().isEmpty()
+                &&!state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN)
+                &&state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.HALF)==net.minecraft.world.level.block.state.properties.Half.TOP)return true;
+            if(state.getBlock() instanceof net.minecraft.world.level.block.SlabBlock&&state.getFluidState().isEmpty()
+                &&state.isFaceSturdy(world,floor,Direction.UP))return true;
             return !AVOID.contains(state.getBlock()) && state.getFluidState().isEmpty()
                 && state.isCollisionShapeFullBlock(world,floor);
         }

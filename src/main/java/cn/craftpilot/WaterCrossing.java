@@ -140,6 +140,10 @@ final class WaterCrossing implements RunStep {
         var p=m.player;
         if(++ticks>5000||!p.isAlive()||p.isPassenger()||p.isInLava())
             throw new IllegalStateException("渡水被中断或超时");
+        if(p.isUnderWater()&&p.getAirSupply()<100){
+            if(approach!=null){approach.cancel(m);approach=null;}
+            input(m,false,true);message="氧气不足，优先上浮";return false;
+        }
         if(origin==null){
             if(!p.onGround()&&!p.isInWater())return false;
             begin(m);if(origin==null)return false;

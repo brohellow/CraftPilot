@@ -22,7 +22,7 @@ final class ModelTransport {
     static String status(CompletableFuture<?> request){
         return request instanceof Call c&&!c.isDone()?c.status():"";
     }
-    static CompletableFuture<String> request(HttpClient http,HttpRequest req,String model,int bytes,boolean ollama,int deadline){
+    static CompletableFuture<String> request(HttpClient http,HttpRequest req,String model,int bytes,boolean ollama,int deadline,String kind){
         var call=new Call();
         var worker=Thread.ofVirtual().name("CraftPilot-model").unstarted(()->{
             boolean streamed=false;
@@ -61,7 +61,8 @@ final class ModelTransport {
                 metrics.put("time",Instant.now().toString());metrics.put("model",model);metrics.put("status",state);
                 metrics.put("http",httpCode);metrics.put("stream",streamed);metrics.put("requestBytes",bytes);
                 metrics.put("headersMs",call.headers);metrics.put("firstTextMs",call.first);metrics.put("totalMs",ms);
-                metrics.put("outputChars",chars);
+                metrics.put("outputChars",chars);metrics.put("kind",kind);
+                metrics.put("version",Control.VERSION);
                 Journal.append(Journal.HOME.resolve("records").resolve("latency.jsonl"),JSON.toJson(metrics));
             }
         });

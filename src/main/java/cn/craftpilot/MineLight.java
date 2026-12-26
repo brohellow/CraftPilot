@@ -15,6 +15,17 @@ final class MineLight {
     private Workshop equip;
     private int previous=-1,cooldown,wait,before,beforeLight;
     private BlockPos pending,last;
+    private boolean returning,branch,right;
+    void returning(boolean b){returning=b;}
+    private static boolean fork(Minecraft m,BlockPos here){
+        int ways=0;
+        for(var dir:Direction.Plane.HORIZONTAL){
+            var v=here.relative(dir);
+            if(m.level.isLoaded(v)&&m.level.getBlockState(v).isAir()&&m.level.getBlockState(v.above()).isAir()
+                &&m.level.getBlockState(v.below()).isFaceSturdy(m.level,v.below(),Direction.UP))ways++;
+        }
+        return ways>=3;
+    }
     private String message="";
     static int light(Minecraft m){
         var q=m.player.blockPosition();
@@ -22,7 +33,16 @@ final class MineLight {
     }
     static boolean dark(int level,boolean sky){return !sky && level<=6;}
     static boolean dark(Minecraft m){
-        return m.level.dimension()==Level.OVERWORLD && dark(light(m),m.level.canSeeSky(m.player.blockPosition()));
+        if(m.level.dimension()!=Level.OVERWORLD)return false;
+        var here=m.player.blockPosition();
+        if(dark(light(m),m.level.canSeeSky(here)))return true;
+        if(light(m)>9)return false;
+        for(int i=1;i<=3;i++){
+            var q=here.relative(m.player.getDirection(),i);
+            if(!m.level.isLoaded(q)||!m.level.getBlockState(q).getCollisionShape(m.level,q).isEmpty())break;
+            if(!m.level.canSeeSky(q)&&Math.max(m.level.getBrightness(LightLayer.BLOCK,q),m.level.getEffectiveSkyBrightness(q))<=4)return true;
+        }
+        return false;
     }
     String status(){return message;}
     void cancel(Minecraft m){
@@ -51,7 +71,8 @@ final class MineLight {
                     if(j.recorder!=null)j.recorder.write(m,j,"torch",Map.of("beforeLight",beforeLight,
                         "blockLight",m.level.getBrightness(LightLayer.BLOCK,pending),"consumed",before-Workshop.count(m,"torch")));
                 }
-                message="矿道已照亮 · 亮度 "+light(m)+" / 15";
+                if(branch&&Sense.solo(m))Atlas.mark(m,"岔路_"+pending.getX()+"_"+pending.getY()+"_"+pending.getZ(),pending,true);
+                message=(branch?"已标记岔路":right?(returning?"返程左侧火把":"去程右侧火把"):"矿道已照亮")+" · 亮度 "+light(m)+" / 15";
                 cancel(m);cooldown=6;return true;
             }
             if(wait<25)return true;
@@ -67,7 +88,14 @@ final class MineLight {
             if(equip.tick(m))equip=null;
             return true;
         }
-        var hit=spot(m,behind);
+        var facing=p.getDirection();
+        if(behind!=null&&!behind.equals(here)){
+            int dx=here.getX()-behind.getX(),dz=here.getZ()-behind.getZ();
+            if(dx!=0||dz!=0)facing=Math.abs(dx)>Math.abs(dz)?(dx>0?Direction.EAST:Direction.WEST):(dz>0?Direction.SOUTH:Direction.NORTH);
+        }
+        var hit=Control.cfg.side?spot(m,here.relative(returning?facing.getCounterClockWise():facing.getClockWise())):null;
+        right=hit!=null;branch=!explicit&&Control.cfg.side&&fork(m,here);
+        if(hit==null)hit=spot(m,behind);
         if(hit==null)hit=spot(m,here);
         if(hit==null){
             for(var dir:Direction.Plane.HORIZONTAL){

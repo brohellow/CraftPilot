@@ -16,11 +16,17 @@ final class RunRecorder {
     private final Map<String,Object> initial;
     private Map<String,Integer> previousBag=Map.of();
     private final Map<String,Integer> gained=new TreeMap<>(),spent=new TreeMap<>();
-    int calls;
+    int calls,tries,got,stuck,nodes;
+    private final String scene,objective;
+    private final long start=System.nanoTime();
+    private String verdict="unjudged";
+    private final List<Object> evidence=new ArrayList<>();
+    Object evidence(){return evidence;}
     RunRecorder(Minecraft m,Journey j,Brain brain,String test){
         model=brain==null?"offline":brain.model();
         initialTorches=j.torchesPlaced;
         initial=snapshot(m,j);
+        objective=test;scene=test.isEmpty()?"":Reports.scene(m,initial,test);
         write(m,j,"start",test.isEmpty()?Map.of("mode","survival"):Map.of("mode","test","objective",test));
     }
     Map<String,Object> snapshot(Minecraft m,Journey j){
@@ -44,6 +50,7 @@ final class RunRecorder {
     @SuppressWarnings("unchecked")
     void write(Minecraft m,Journey j,String type,Object detail){
         var row=snapshot(m,j);
+        if(type.equals("stop")&&!objective.isEmpty()&&verdict.equals("unjudged"))row.put("verdict","unjudged");
         if(row.containsKey("inventory")&&Set.of("start","action","result","failure","interrupted","stop","transition").contains(type)){
             var bag=(Map<String,Integer>)row.get("inventory");
             if(!type.equals("start")){
@@ -59,6 +66,24 @@ final class RunRecorder {
                 if(!changes.isEmpty())row.put("inventoryDelta",changes);
             }
             previousBag=bag;
+        }
+        row.put("version",Control.VERSION);
+        if(type.equals("pickup")&&detail instanceof Map<?,?> d){
+            tries++;if(d.get("inventoryDelta") instanceof Number n&&n.intValue()>0)got++;
+            if(d.get("nodes") instanceof Number n)nodes+=n.intValue();
+        }
+        if(type.equals("stuck"))stuck++;
+        if(type.equals("verdict"))verdict=detail.toString();
+        if(!objective.isEmpty()&&(type.equals("pickup")||type.equals("torch"))){
+            evidence.add(detail);if(evidence.size()>16)evidence.removeFirst();
+        }
+        if(type.equals("stop")&&!objective.isEmpty()){
+            var summary=new LinkedHashMap<String,Object>();
+            summary.put("scene",scene);summary.put("case",objective.split(" ")[0].matches("[A-T][0-9]{2}")?objective.split(" ")[0]:"自定");
+            summary.put("time",Instant.now().toString());summary.put("model",model);summary.put("version",Control.VERSION);summary.put("verdict",verdict);
+            summary.put("elapsedMs",(System.nanoTime()-start)/1000000);summary.put("calls",calls);summary.put("tries",tries);
+            summary.put("got",got);summary.put("nodes",nodes);summary.put("stuck",stuck);summary.put("file",file.getFileName().toString());
+            Journal.append(Reports.dir.resolve("comparisons.jsonl"),JSON.toJson(summary));
         }
         row.put("type",type);row.put("detail",detail);row.put("phase",j.phase);
         row.put("time",Instant.now().toString());row.put("model",model);row.put("request",calls);

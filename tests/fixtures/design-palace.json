@@ -1,0 +1,48 @@
+{
+  "title": "紫禁城",
+  "wall": "red_concrete",
+  "roof": "yellow_concrete",
+  "trim": "gold_block",
+  "parts": [
+    {
+      "type": "hall",
+      "x": 0,
+      "z": 25,
+      "w": 17,
+      "d": 13,
+      "h": 7
+    },
+    {
+      "type": "gate",
+      "x": 0,
+      "z": 0,
+      "w": 15,
+      "d": 5,
+      "h": 6
+    },
+    {
+      "type": "hall",
+      "x": 12,
+      "z": 25,
+      "w": 9,
+      "d": 9,
+      "h": 4
+    },
+    {
+      "type": "hall",
+      "x": -12,
+      "z": 25,
+      "w": 9,
+      "d": 9,
+      "h": 4
+    },
+    {
+      "type": "plaza",
+      "x": -12,
+      "z": 0,
+      "w": 24,
+      "d": 24,
+      "h": 1
+    }
+  ]
+}

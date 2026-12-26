@@ -18,6 +18,27 @@ final class Gather implements RunStep {
     private int waitDrop;
     private final Set<Integer> missed=new HashSet<>();
     private int before;
+    private String sapling;
+    private final Map<BlockPos,String> roots=new LinkedHashMap<>();
+    private BlockPos replant;
+    private int replantWait;
+    private boolean plant(Minecraft m){
+        if(Pilot.job==null||!Pilot.job.goal.contains("补种")||roots.isEmpty())return true;
+        if(replant!=null){
+            if(Pilot.block(m,replant).equals("minecraft:"+roots.get(replant))){
+                Pilot.job.event("sapling",replant.toShortString());roots.remove(replant);replant=null;return roots.isEmpty();
+            }
+            if(++replantWait>30)throw new IllegalStateException("未核实补种 "+replant.toShortString());
+            return false;
+        }
+        var q=roots.keySet().iterator().next();var id=roots.get(q);
+        if(Workshop.usable(m,id)<1)throw new IllegalStateException("原木已入包，补种缺少 "+id);
+        if(!m.level.getBlockState(q).isAir()||Atlas.forbidden(q))throw new IllegalStateException("树根处已被占用");
+        if(!Combat.equip(m,id))return false;
+        var hit=SurvivalHands.trace(m,q.below(),true);
+        if(hit==null)throw new IllegalStateException("原木已入包，请靠近树根补种 "+q.toShortString());
+        replant=q;replantWait=0;SurvivalHands.use(m,hit);message="核实新树苗";return false;
+    }
     private BlockPos approach;
     private String message="寻找原木";
     private final Set<BlockPos> blocked=new HashSet<>();
@@ -27,12 +48,13 @@ final class Gather implements RunStep {
     private boolean traveling;
     Gather(int want){this(want,false);}
     Gather(int want,boolean scout){this.want=want;this.scout=scout;}
+    private int range(){return Pilot.job==null?48:Pilot.job.rules.range;}
     private boolean searchFurther(Minecraft m){
         if(!scout||searched.size()>=4)return false;
         var here=m.player.blockPosition();
         int minRange=Navigator.enhanced()?7:16;
         var next=GateRoute.nearest(m,b->b.is(net.minecraft.tags.BlockTags.LOGS),3,blocked,q->
-            q.distSqr(origin)<=48*48 && q.distSqr(here)>minRange*minRange && Math.abs(q.getY()-here.getY())<=10
+            q.distSqr(origin)<=range()*range() && q.distSqr(here)>minRange*minRange && Math.abs(q.getY()-here.getY())<=10
             && searched.stream().noneMatch(old->old.distSqr(q)<36)
             && Pilot.block(m,q).endsWith("_log") && natural(m,q));
         if(next==null)return false;
@@ -58,23 +80,35 @@ final class Gather implements RunStep {
         if(digTicks>0 && m.gameMode!=null)m.gameMode.stopDestroyBlock();
         digTicks=0;
     }
+    private final List<BlockPos> logs=new ArrayList<>();
+    private final ArrayDeque<BlockPos> todo=new ArrayDeque<>();
+    private final Set<BlockPos> visited=new HashSet<>();
+    private Iterator<BlockPos> scan;
+    private BlockPos scanStart;
+    private boolean scanning;
     private BlockPos nextTree(Minecraft m){
         var p=m.player;
         BlockPos here=p.blockPosition();
         var grid=new Navigator.Terrain(m.level);
-        List<BlockPos> logs=new ArrayList<>();
-        for(var q:BlockPos.betweenClosed(here.offset(-16,-6,-16),here.offset(16,9,16))){
-            if(!m.level.isLoaded(q)||blocked.contains(q)||!Pilot.block(m,q).endsWith("_log")||q.equals(here.below())||!natural(m,q))continue;
-            if(Sense.mineHit(m,q)!=null){approach=here;return q.immutable();}
+        if(!scanning||!here.equals(scanStart)){
+            logs.clear();todo.clear();visited.clear();scanning=true;scanStart=here;
+            scan=BlockPos.withinManhattan(here,16,9,16).iterator();
+            todo.add(here);visited.add(here);
+        }
+        int budget=1024;
+        while(scan.hasNext()){
+            if(--budget<0)return null;
+            var q=scan.next();
+            if(Atlas.forbidden(q)||q.distSqr(origin)>range()*range()||!m.level.isLoaded(q)||blocked.contains(q)||!Pilot.block(m,q).endsWith("_log")||q.equals(here.below())||!natural(m,q))continue;
+            if(Sense.mineHit(m,q)!=null){scanning=false;approach=here;return q.immutable();}
             logs.add(q.immutable());
         }
-        if(logs.isEmpty())return null;
+        if(logs.isEmpty()){scanning=false;return null;}
         // Choose a reachable viewpoint first. A log can be high above the ground or behind leaves.
-        var todo=new ArrayDeque<BlockPos>();
-        var visited=new HashSet<BlockPos>();
-        todo.add(here);visited.add(here);
+        int perTick=Math.max(12,Math.min(80,3200/Math.max(1,logs.size())));
         var eyeHeight=p.getEyeY()-p.getY();
         while(!todo.isEmpty()&&visited.size()<2500){
+            if(--perTick<0)return null;
             var feet=todo.remove();
             for(var q:logs){
                 if(Math.abs(feet.getX()-q.getX())>2||Math.abs(feet.getZ()-q.getZ())>2
@@ -85,7 +119,7 @@ final class Gather implements RunStep {
                 var hit=m.level.clip(new net.minecraft.world.level.ClipContext(eye,end,
                     net.minecraft.world.level.ClipContext.Block.OUTLINE,net.minecraft.world.level.ClipContext.Fluid.NONE,p));
                 if(hit.getType()==net.minecraft.world.phys.HitResult.Type.BLOCK&&hit.getBlockPos().equals(q)){
-                    approach=feet;return q;
+                    scanning=false;approach=feet;return q;
                 }
             }
             for(var d:net.minecraft.core.Direction.Plane.HORIZONTAL){
@@ -95,7 +129,7 @@ final class Gather implements RunStep {
                 visited.add(n);todo.add(n);
             }
         }
-        return null;
+        scanning=false;return null;
     }
     private boolean natural(Minecraft m,BlockPos q){
         // Reject decorative posts without a nearby canopy. This is a heuristic.
@@ -112,7 +146,7 @@ final class Gather implements RunStep {
         var p=m.player;
         if(origin==null)origin=p.blockPosition().immutable();
         int count=Workshop.count(m,"log");
-        if(count>=want){cancel(m);return true;}
+        if(count>=want){cancel(m);return plant(m);}
         if(p.isCreative())throw new IllegalStateException("采木需要生存模式的方块掉落");
         if(p.getInventory().getFreeSlot()<0){
             boolean room=false;
@@ -125,7 +159,7 @@ final class Gather implements RunStep {
         if(++ticks>6000 || removed>want+2)throw new IllegalStateException("没有拾取到足够原木，暂停采集");
         if(cooldown>0){cooldown--;return false;}
         if(pickup!=null){
-            if(count>before){pickup.cancel(m);pickup=null;cut=null;cooldown=2;return false;}
+            if(count>before&&!pickup.groupPending()){pickup.cancel(m);pickup=null;cut=null;cooldown=2;return false;}
             try{
                 if(!pickup.tick(m)){message="拾取原木 · "+pickup.status();return false;}
             }catch(IllegalStateException ex){
@@ -136,11 +170,10 @@ final class Gather implements RunStep {
         if(cut!=null&&count>before)cut=null;
         if(trunk==null&&nav==null){
             var range=cut==null?p.getBoundingBox().inflate(5,3,5):new AABB(cut).inflate(4,8,4);
-            var nearest=m.level.getEntitiesOfClass(ItemEntity.class,range,e->e.isAlive()&&!missed.contains(e.getId())
-                &&SurvivalHands.item(e.getItem()).endsWith("_log")&&p.distanceToSqr(e)<121)
-                .stream().min(Comparator.comparingDouble(e->p.distanceToSqr(e))).orElse(null);
+            var nearest=DropPickup.choose(m,m.level.getEntitiesOfClass(ItemEntity.class,range,e->e.isAlive()&&!missed.contains(e.getId())
+                &&SurvivalHands.item(e.getItem()).endsWith("_log")&&p.distanceToSqr(e)<121));
             if(nearest!=null){
-                pickup=new DropPickup(nearest);before=count;message="追踪原木落点";return false;
+                pickup=nearest;before=count;message="追踪原木落点";return false;
             }
             if(cut!=null&&++waitDrop<=16){message="等待原木掉落";return false;}
             cut=null;
@@ -158,16 +191,22 @@ final class Gather implements RunStep {
             nav=null;cooldown=6;traveling=false;return false;
         }
         if(trunk==null){
-            trunk=nextTree(m);
+            long start=System.nanoTime();trunk=nextTree(m);Perf.record(m,"forest",start,visited.size());
+            if(scanning){message="分段检查树冠与落脚点";return false;}
             if(trunk==null){
                 if(searchFurther(m))return false;
                 throw new IllegalStateException((scout?"附近已加载区域":"16 格范围内")+"没有可达的带树冠原木");
             }
             if(Sense.mineHit(m,trunk)==null){nav=new Navigator(approach,0);return false;}
         }
-        if(digTicks==0)before=count;
+        if(digTicks==0){
+            before=count;
+            String name=Pilot.block(m,trunk);
+            sapling=name.matches("minecraft:(oak|birch|spruce|cherry|acacia|jungle|dark_oak|pale_oak)_log")?name.substring(10,name.length()-4)+"_sapling":null;
+        }
         if(m.level.getBlockState(trunk).isAir()){
             m.gameMode.stopDestroyBlock();digTicks=0;removed++;
+            if(sapling!=null&&m.level.getBlockState(trunk.below()).is(net.minecraft.tags.BlockTags.DIRT))roots.put(trunk,sapling);
             cut=trunk;trunk=null;waitDrop=0;message="等待原木掉落";
             return false;
         }

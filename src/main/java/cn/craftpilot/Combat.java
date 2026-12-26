@@ -37,7 +37,13 @@ final class Combat implements RunStep {
     private Entity target;
     private String message="检查战斗环境";
     private int ticks, empty, beforeFood=-1, eatStart, quiet, lastHit=-100, waits;
-    private boolean eating, retreat;
+    private boolean eating, retreat,shield;
+    private int nextGuard;
+    private void lower(Minecraft m){
+        if(!shield)return;
+        m.options.keyUse.setDown(false);shield=false;
+        if(m.player!=null&&m.gameMode!=null&&m.player.isUsingItem()&&SurvivalHands.item(m.player.getUseItem()).equals("shield"))m.gameMode.releaseUsingItem(m.player);
+    }
 
     Combat(String goal,int count){
         if(!PREY.containsKey(goal) && !goal.equals("defend") && !goal.equals("eat"))
@@ -55,8 +61,18 @@ final class Combat implements RunStep {
         }
         return sum;
     }
+    static int availableFood(Minecraft m){
+        int n=0;for(String id:FOOD)n+=Math.max(0,Workshop.count(m,id)-Intent.reserve(id));return n;
+    }
+    static int returnMeals(Minecraft m){
+        if(!Sense.solo(m))return 0;
+        var base=Atlas.load(m).places.get("家");
+        if(base==null)return m.level.dimension()==net.minecraft.world.level.Level.OVERWORLD?0:2;
+        double distance=Math.sqrt(base.pos().distSqr(m.player.blockPosition()));
+        return distance<=32?0:Math.min(8,(int)Math.ceil(distance/128.0));
+    }
     static boolean canEat(Minecraft m){
-        return m.player!=null && m.player.canEat(false) && foodCount(m)>0;
+        return m.player!=null && m.player.canEat(false) && availableFood(m)>0;
     }
     static String id(Entity e){
         var k=BuiltInRegistries.ENTITY_TYPE.getKey(e.getType());
@@ -71,10 +87,10 @@ final class Combat implements RunStep {
         double max=(e instanceof Blaze || PREY.get("arrow").contains(id(e))) ? 14 : 8;
         return m.player.distanceToSqr(e)<=max*max && m.player.hasLineOfSight(e);
     }
-    private static Entity danger(Minecraft m){
+    static Entity danger(Minecraft m){
         var p=m.player;
         return m.level.getEntities(p,p.getBoundingBox().inflate(14),e->hostile(m,e)).stream()
-            .min(Comparator.comparingDouble(e->p.distanceToSqr(e))).orElse(null);
+            .min(Comparator.comparingDouble(e->p.distanceToSqr(e)+Vitals.rank(e))).orElse(null);
     }
     static boolean threat(Minecraft m){return m.level!=null && m.player!=null && danger(m)!=null;}
     static void check(Minecraft m){
@@ -103,16 +119,18 @@ final class Combat implements RunStep {
         return false;
     }
     static String first(Minecraft m,List<String> choices){
-        for(String item:choices)if(Workshop.count(m,item)>0)return item;
+        for(String item:choices)if(Workshop.count(m,item)>Intent.reserve(item))return item;
         return null;
     }
     static boolean melee(Minecraft m,Entity e){
         var p=m.player;
-        if(e instanceof net.minecraft.world.entity.player.Player || e.hasCustomName()
+        if(Vitals.ally(e)
             || !e.isAlive() || !e.isPickable() || !p.isWithinEntityInteractionRange(e,0))return false;
         Vec3 eye=p.getEyePosition(), center=e.getBoundingBox().getCenter();
         Vec3 point=e.getBoundingBox().clip(eye,center).orElse(center);
-        if(!clear(m,eye,point))return false;
+        if(!clear(m,eye,point)||Vitals.blocked(m,e,eye,point))return false;
+        if(!m.level.getEntities(p,e.getBoundingBox().inflate(1.2,.5,1.2),a->a!=e&&Vitals.ally(a)).isEmpty())
+            throw new IllegalStateException("目标附近有友方，停止挥击");
         face(m,center.subtract(eye));
         String weapon=first(m,WEAPONS);
         if(weapon!=null && !equip(m,weapon))return true;
@@ -129,7 +147,7 @@ final class Combat implements RunStep {
         retreat=false;
     }
     public void cancel(Minecraft m){
-        stopPath(m);
+        lower(m);stopPath(m);
         shot.cancel(m);
         if(meal!=null){meal.cancel(m);meal=null;}
         if(eating){
@@ -164,7 +182,7 @@ final class Combat implements RunStep {
         m.options.keyUse.setDown(true);eating=true;eatStart=ticks;return false;
     }
     private boolean wanted(Entity e){
-        if(!e.isAlive() || e.hasCustomName() || blocked.getOrDefault(e.getId(),0)>ticks)return false;
+        if(!e.isAlive() || Vitals.ally(e) || blocked.getOrDefault(e.getId(),0)>ticks)return false;
         if(e instanceof ItemEntity drop){
             String key=SurvivalHands.item(drop.getItem());
             return goal.equals("food") ? FOOD.contains(key) : goal.equals(key);
@@ -224,6 +242,13 @@ final class Combat implements RunStep {
         int have=goal.equals("food")?foodCount(m):guard?0:Workshop.count(m,goal);
         if(!guard && have>=want){cancel(m);message="背包已确认 "+goal+" "+have+"/"+want;return true;}
         Entity next=danger(m);
+        if(shield&&(ticks>=nextGuard-9||next!=target||next==null||p.distanceToSqr(next)>36))lower(m);
+        if(next!=null&&p.distanceToSqr(next)<36&&SurvivalHands.item(p.getOffhandItem()).equals("shield")
+            &&(shield||ticks>=nextGuard&&(!p.isUsingItem()&&p.getAttackStrengthScale(.5f)<.8||next instanceof Creeper c&&c.getSwellDir()>0))){
+            stopPath(m);shot.cancel(m);face(m,next.getBoundingBox().getCenter().subtract(p.getEyePosition()));
+            if(!shield&&m.gameMode.useItem(p,InteractionHand.OFF_HAND).consumesAction()){shield=true;target=next;nextGuard=ticks+22;}
+            if(shield){m.options.keyUse.setDown(true);message="举盾格挡";return false;}
+        }
         if(next!=null && meal!=null){meal.cancel(m);meal=null;}
         if(!guard && next==null && (meal!=null || ((p.getFoodData().getFoodLevel()<=13 || p.getHealth()<14) && canEat(m)))){
             if(meal==null){stopPath(m);shot.cancel(m);meal=new Combat("eat",1);}
@@ -324,9 +349,9 @@ final class Combat implements RunStep {
                 Vec3 end=at.add(step.scale(Math.min(1,t-i)));
                 if(lead.lengthSqr()<1e-8){
                     var hit=e.getBoundingBox().clip(at,end);
-                    if(hit.isPresent())return clear(m,at,hit.get()) ? start : null;
+                    if(hit.isPresent())return clear(m,at,hit.get())&&!Vitals.blocked(m,e,at,hit.get()) ? start : null;
                 }
-                if(!clear(m,at,end))return null;
+                if(!clear(m,at,end)||Vitals.blocked(m,e,at,end))return null;
                 at=end;step=step.scale(.99).add(0,-.05,0);
             }
             return start;

@@ -26,6 +26,7 @@ final class GateRoute implements RunStep {
     private BlockPos destination,portal,frame,approach,eyeGoal,spawner,landmark,stairs;
     private double radius,heading=Double.NaN,eyeRange=540;
     private Vec3 cast,flight;
+    private double uncertain=Double.NaN;
     private final Set<Integer> oldEyes=new HashSet<>();
     private final Set<BlockPos> visited=new HashSet<>();
     private String message="检查维度与已加载区块",routeName;
@@ -351,7 +352,14 @@ final class GateRoute implements RunStep {
             throw new IllegalStateException("未观测到末影之眼的有效飞行轨迹");
         }
         double a=Math.atan2(flight.z,flight.x);
-        if(Double.isFinite(heading)&&Math.cos(a-heading)<0)eyeRange=Math.max(72,eyeRange/2);
+        if(Double.isFinite(heading)&&Math.cos(a-heading)<0&&flight.y>=0){
+            if(!Double.isFinite(uncertain)){
+                uncertain=a;cast=null;eyeGoal=null;delay=40;message="末影之眼方向相反，原地复测";return false;
+            }
+            if(Math.cos(a-uncertain)<.85)throw new IllegalStateException("末影之眼两次方向不一致，已停止远行");
+            eyeRange=Math.max(48,eyeRange/3);
+        }
+        uncertain=Double.NaN;
         heading=a;
         if(flight.y<0)eyeRange=48;
         eyeGoal=BlockPos.containing(cast.x+eyeRange*Math.cos(a),cast.y,cast.z+eyeRange*Math.sin(a));
@@ -373,6 +381,7 @@ final class GateRoute implements RunStep {
         }
         if(!entering&&vertical&&NETHER.test(m.level.getBlockState(p.blockPosition()))&&!p.isOnPortalCooldown()){
             portal=p.blockPosition();entering=true;
+            if(Pilot.run!=null)Pilot.run.j.enter(m.level.dimension().identifier().toString(),portal);
         }
         if(!entering&&approach==null)chooseEntry(m,vertical);
         if(!entering&&stairs!=null&&!p.blockPosition().equals(approach)){

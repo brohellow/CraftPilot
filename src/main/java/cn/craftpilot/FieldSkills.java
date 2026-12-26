@@ -19,13 +19,29 @@ final class FieldSkills {
         int n=d.n();String id=d.item();
         if(n<1||n>64||id.isBlank())return false;
         return switch(d.op()){
+            case "target"->n==1&&TargetWork.names.containsValue(id);
+            case "machine"->n==1&&id.matches("[a-z0-9_]{1,18}__[a-z0-9_]{1,18}");
+            case "rotation"->n==1&&id.equals("farm");
+            case "village"->n==1&&Set.of("cure","defense","books").contains(id);
+            case "earn"->true;
+            case "survey"->n==1&&Survey.names.containsValue(id);
+            case "gear"->Gear.kits.containsKey(id)||Set.of("restore","mend").contains(id);
+            case "care"->Set.of("milk","cow","pig","chicken","sheep","barter").contains(id);
+            case "station"->StationWork.recipes.containsKey(id)||Set.of("grind","anvil","smith").contains(id);
+            case "shelter"->id.equals("stone")&&n==1;
+            case "offers"->id.equals("villager")&&n==1;
+            case "trade"->d.x()>0&&d.x()<=64;
             case "mine"->Quarry.supports(id);
-            case "smelt"->Smelter.output(id)!=null;
-            case "pickup"->true;
+            case "smelt","fleet"->Smelter.output(id)!=null;
+            case "home"->id.equals("base")&&n==1;
+            case "pickup"->!id.equals("air");
             case "hunt"->Set.of("food","feather","string","arrow","ender_pearl","blaze_rod").contains(id);
             case "act"->n==1&&Set.of("eat","defend","torch","water","shore","return","retrieve","sleep").contains(id);
             case "find"->n==1&&!id.equals("air");
-            case "farm"->CROPS.contains(id);
+            case "farm"->FarmWork.crop.containsKey(id);
+            case "sortbox","sort"->id.equals("bag")&&n==1;
+            case "milk"->id.equals("cow")&&n<=8;
+            case "shear"->id.equals("sheep")&&n<=8;
             case "follow"->n<=60&&id.matches("[a-z_]+");
             case "feed"->n<=8&&FARM_ANIMALS.contains(id);
             case "fish"->n<=8&&id.equals("fish");
@@ -38,9 +54,16 @@ final class FieldSkills {
         if(g.matches("(?s).*(禁止|不许|别|不要|不能|不准|without|do not|don't).*")&&
                 Set.of("mine","hunt","farm","feed","deposit","take","fish").contains(d.op()))return false;
         return switch(d.op()){
+            case "machine","rotation","village","earn","survey","gear","care","station","target","trade","fleet","sortbox","haul"->Directive.local(goal).equals(List.of(d));
+            case "shelter"->g.contains("避难所")&&!g.matches(".*(不要|不建|别|禁止).*");
+            case "offers"->g.contains("报价");
             case "follow"->g.matches("(?s).*(跟随|跟着|跟上|跟踪|follow).*");
+            case "pickup"->!g.matches(".*(不捡|不要捡|禁止拾取|别捡).*");
             case "mine"->g.matches("(?s).*(挖|矿|开采|采集|采石|收集|从零|白手起家|mine|dig|from scratch).*");
             case "hunt"->g.matches("(?s).*(猎|杀|狩|打怪|打蜘蛛|打鸡|打牛|获取食物|收集食物|hunt|kill).*");
+            case "sort"->g.matches(".*(整理|排序|sort).*");
+            case "milk"->g.matches(".*(挤奶|牛奶|milk).*");
+            case "shear"->g.matches(".*(剪羊毛|shear).*");
             case "farm"->g.matches("(?s).*(收割|农田|收获|种田|收菜|农场|farm|harvest).*");
             case "feed"->g.matches("(?s).*(喂|繁殖|feed|breed).*");
             case "fish"->g.matches("(?s).*(钓|fish).*");
@@ -53,15 +76,33 @@ final class FieldSkills {
     static RunStep create(Minecraft m,Directive d){
         String id=d.item();int n=d.n();
         return switch(d.op()){
+            case "target"->id.equals("pass")?new Passage():new TargetWork(id);
+            case "machine"->new Integration(id);
+            case "rotation"->new Rotation();
+            case "village"->new Village(id);
+            case "earn"->new Trade(-1,id,n);
+            case "survey"->new Survey(id);
+            case "gear"->new Gear(id);
+            case "care"->new Care(id,n);
+            case "station"->new StationWork(id,n);
+            case "shelter"->new Shelter();
+            case "offers"->new Trade(0,"",0);
+            case "trade"->new Trade(d.x(),id,n);
             case "mine"->new Quarry(id,n);
+            case "fleet"->new Smelter.Fleet(id,n);
             case "smelt"->new Smelter(id,Smelter.output(id),n);
             case "hunt"->new Combat(id,n);
+            case "home"->new Atlas.Travel(Atlas.at(m,"家"),1);
             case "pickup"->new Collect(id,n);
             case "find"->new Find(id,false);
             case "feed"->new Feed(id,n);
             case "fish"->new Fishing(n);
             case "deposit","take"->new Storage(id,n,d.op().equals("deposit"));
-            case "farm","follow"->{
+            case "haul","sortbox"->new Logistics(d);
+            case "sort"->new BagOrder();
+            case "milk","shear"->new FarmWork.Ranch(d.op().equals("milk"),n);
+            case "farm"->new FarmWork(id,n);
+            case "follow"->{
                 if(!Navigator.enhanced())throw new IllegalStateException("该动作需要 Cheesecake 模组");
                 yield CheesecakeWalk.activity(d.op(),id,n);
             }
@@ -91,16 +132,16 @@ final class FieldSkills {
             if(++ticks>1200)throw new IllegalStateException("拾取超时");
             var p=m.player;
             if(pickup==null){
-                var e=m.level.getEntitiesOfClass(ItemEntity.class,p.getBoundingBox().inflate(14,6,14),it->{
+                var e=DropPickup.choose(m,m.level.getEntitiesOfClass(ItemEntity.class,p.getBoundingBox().inflate(14,6,14),it->{
                     var name=SurvivalHands.item(it.getItem());
                     return it.isAlive()&&!missed.contains(it.getId())&&p.distanceToSqr(it)<225
                         &&(name.equals(id)||id.equals("log")&&name.endsWith("_log")||id.equals("planks")&&name.endsWith("_planks"));
-                }).stream().min(Comparator.comparingDouble(p::distanceToSqr)).orElse(null);
+                }));
                 if(e==null){
                     if(++wait>12)throw new IllegalStateException("附近没有可拾取的 "+id);
                     return false;
                 }
-                wait=0;pickup=new DropPickup(e);
+                wait=0;pickup=e;
             }
             try{if(pickup.tick(m))pickup=null;}
             catch(IllegalStateException ex){missed.add(pickup.item.getId());pickup.cancel(m);pickup=null;}
@@ -124,6 +165,7 @@ final class FieldSkills {
         public boolean ownsScreen(Minecraft m){return sleep&&wait>0&&m.player!=null&&m.player.isSleeping();}
         public void cancel(Minecraft m){if(path!=null)path.cancel(m);}
         public boolean tick(Minecraft m){
+            if(sleep&&!Control.cfg.allowBed)throw new IllegalStateException("已在操作反馈中禁用床交互");
             if(sleep&&m.level.dimension()!=Level.OVERWORLD)throw new IllegalStateException("仅可在主世界使用床");
             if(target==null){
                 var here=m.player.blockPosition();
@@ -145,7 +187,7 @@ final class FieldSkills {
             return false;
         }
     }
-    private static final class Feed implements RunStep {
+    static final class Feed implements RunStep {
         final String species;final int want;int fed,ticks,wait,before;
         final Set<Integer> visited=new HashSet<>();
         Navigator nav;Animal animal;String food;
@@ -169,7 +211,7 @@ final class FieldSkills {
                 visited.add(animal.getId());food=null;
                 for(int i=0;i<36;i++){
                     var stack=p.getInventory().getItem(i);
-                    if(animal.isFood(stack)&&stack.getCustomName()==null){food=SurvivalHands.item(stack);break;}
+                    if(animal.isFood(stack)&&stack.getCustomName()==null&&Workshop.usable(m,SurvivalHands.item(stack))>0){food=SurvivalHands.item(stack);break;}
                 }
                 if(food==null)throw new IllegalStateException("缺少动物接受的食物");
             }

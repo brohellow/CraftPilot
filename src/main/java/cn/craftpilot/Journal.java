@@ -65,19 +65,27 @@ final class Journal {
         IO.execute(()->{
             try{
                 Files.createDirectories(file.getParent());
+                if(Files.isRegularFile(file)&&Files.size(file)>16L*1024*1024&&file.getFileName().toString().matches("[0-9]+-.*[.]jsonl")){
+                    var segment=file.resolveSibling(file.getFileName().toString().replace(".jsonl","-part-"+System.nanoTime()+".jsonl"));
+                    Files.move(file,segment);
+                }
                 Files.writeString(file,line+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);
             }catch(IOException e){error=true;Pilot.LOG.warning("无法保存挑战记录");}
         });
     }
     static void flush(){try{IO.submit(()->{}).get(3,TimeUnit.SECONDS);}catch(Exception ex){error=true;}}
     static void learn(String goal,List<Directive> steps) {
-        if(steps.isEmpty())return;
+        if(steps.isEmpty()||steps.stream().anyMatch(s->Set.of("station","trade","earn","care","village","haul","target","machine","ride","gear","waypoint").contains(s.op())))return;
         var old=exact(goal);
         skills.removeIf(s->s.goal.equals(goal));
         skills.add(new Skill(goal,List.copyOf(steps),old==null?1:old.runs+1,Instant.now().toString()));
         while(skills.size()>100)skills.removeFirst();
         save(SKILLS,skills);
     }
+    private static Skill disabled;
+    static List<Skill> library(){return List.copyOf(skills.reversed());}
+    static void disable(Skill s){disabled=s;skills.remove(s);save(SKILLS,skills);}
+    static void restore(){if(disabled!=null&&exact(disabled.goal)==null){skills.add(disabled);disabled=null;save(SKILLS,skills);}}
     static Skill exact(String goal){return skills.stream().filter(s->s.goal.equals(goal)).findFirst().orElse(null);}
     static List<List<Directive>> related(String goal){
         return skills.reversed().stream().filter(s->s.steps.stream().anyMatch(d->d.relevant(goal))).limit(2).map(Skill::steps).toList();

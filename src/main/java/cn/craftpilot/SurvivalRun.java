@@ -57,7 +57,7 @@ final class SurvivalRun {
         this.test=test.strip();
         advisor=advise?Pilot.brain:null;
         check(m);server=m.getSingleplayerServer();player=m.player.getUUID();
-        j=Journey.load(m);
+        Atlas.load(m);j=Journey.load(m);
         if(j.finished)throw new IllegalStateException("这个存档已验证击龙并返回");
         j.recorder=new RunRecorder(m,j,advisor,this.test);
         proof=advancement();
@@ -83,6 +83,9 @@ final class SurvivalRun {
             j.dragon=true;j.event(m,"检测到新获得的原版击龙进度");
         }
     }
+    String upcoming(){return planned.isEmpty()?"等待模型决定":planned.getFirst();}
+    String hud(){return label+" · "+(step==null?"检查现场":step.status())+" · 请求 "+j.recorder.calls;}
+    CompletableFuture<?> pending(){return step instanceof RunAdvisor r?r.pending():null;}
     boolean mining(){return step!=null&&step.mining();}
     boolean ownsScreen(Minecraft m){return step!=null&&step.ownsScreen(m);}
     private void release(Minecraft m){
@@ -129,7 +132,7 @@ final class SurvivalRun {
         if(!p.isAlive()||screen instanceof DeathScreen){
             if(!respawning){
                 j.recorder.write(m,j,"interrupted","死亡中断 "+label);
-                planned.clear();suspended=null;release(m);respawning=true;j.deaths++;j.exitStarted=false;j.credits=false;
+                planned.clear();suspended=null;release(m);respawning=true;j.departing=null;j.deaths++;j.exitStarted=false;j.credits=false;
                 j.death=new Journey.Point(p.blockPosition());j.deathWorld=m.level.dimension().identifier().toString();
                 j.event(m,"已记录死亡地点，等待重生");waiting=0;
             }
@@ -150,7 +153,9 @@ final class SurvivalRun {
         if(!dim.equals(j.dimension)){
             boolean leftEnd=j.dimension.equals("minecraft:the_end");
             planned.clear();suspended=null;release(m);fortress=false;recent.clear();
-            j.dimension=dim;delay=30;
+            j.arrived(m);j.dimension=dim;delay=30;
+            Atlas.load(m);
+            if(!j.crossings.isEmpty())Atlas.mark(m,"入口"+j.crossings.size(),p.blockPosition(),false);
             if(m.level.dimension()==Level.NETHER)j.netherEntry=new Journey.Point(p.blockPosition());
             if(m.level.dimension()==Level.END){j.exitStarted=false;j.credits=false;}
             if(victory(j.dragon,leftEnd&&j.exitStarted&&(j.credits||nearExit),!p.isAlive(),m.level.dimension()==Level.OVERWORLD)){
@@ -172,7 +177,7 @@ final class SurvivalRun {
                 interrupt(m);start(m,"寻找安全上岸点",new WaterCrossing(p.blockPosition()));return null;
             }
             if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Combat||step instanceof EndFight)
-                    &&!crossing&&p.getHealth()<actionHealth&&Combat.threat(m)){
+                    &&!crossing&&(p.getHealth()<actionHealth||j.ticks%10==0&&Combat.threat(m))){
                 planned.clear();release(m);j.recorder.write(m,j,"interrupted",action+" 受到攻击，等待模型重选");return null;
             }
             if(advisor==null&&!crossing&&!(step instanceof Combat || step instanceof EndFight) && j.ticks%5==0 && !ownsScreen(m)){
@@ -197,10 +202,10 @@ final class SurvivalRun {
                     }
                     planned.clear();j.recorder.write(m,j,"interrupted","后续动作条件变化 "+key);
                 }
-                if(j.recorder.calls>=(test.isEmpty()?128:32))return "本轮请求已达上限，暂停 · 未作额外判定";
+                if(j.recorder.calls>=Math.min(Control.cfg.limit(),test.isEmpty()?128:32))return "本轮请求已达上限，暂停 · 未作额外判定";
                 var names=new LinkedHashMap<String,String>();
                 options(m).forEach((key,value)->names.put(key,value.description()));
-                if(!test.isEmpty()&&j.recorder.calls==31)names.keySet().retainAll(Set.of("pass","fail","inconclusive"));
+                if(!test.isEmpty()&&j.recorder.calls==Math.min(32,Control.cfg.limit())-1)names.keySet().retainAll(Set.of("pass","fail","inconclusive"));
                 start(m,test.isEmpty()?"等待模型决策":"等待模型验收",new RunAdvisor(advisor,j,names,test));
                 return null;
             }
@@ -238,8 +243,9 @@ final class SurvivalRun {
         }catch(IllegalStateException ex){
             var old=step;
             String why=ex.getMessage()==null?"执行受阻":ex.getMessage();
-            planned.clear();release(m);j.failures++;j.event(m,label+" · "+why);
+            Recovery.note(m,why);planned.clear();release(m);j.failures++;j.event(m,label+" · "+why);
             j.recorder.write(m,j,"failure",action+" · "+why);
+            if(old instanceof RunAdvisor&&why.equals("现场变化，已废弃回复")){delay=6;return null;}
             if(old instanceof RunAdvisor){j.lastAdvice=why;return "模型请求暂停 · "+why;}
             if(why.equals(lastFailure))again++;else again=0;
             lastFailure=why;
@@ -263,6 +269,17 @@ final class SurvivalRun {
 
     // Rebuilt after every answer so an outdated choice cannot start a different operation.
     private Map<String,Option> options(Minecraft m){
+        var out=availableOptions(m);
+        int required=Combat.returnMeals(m),food=Combat.availableFood(m);
+        boolean low=m.player.getHealth()<10||m.player.getFoodData().getFoodLevel()<=6;
+        if(low||required>0&&food<=required){
+            out.keySet().removeIf(k->k.startsWith("mine_")||Set.of("explore","nether","stronghold","fortress","blaze_rod","dragon","ender_pearl").contains(k));
+            if(low)out.keySet().removeAll(Set.of("wood","arrow","feather","string"));
+            if(!low&&m.player.getHealth()>=18&&m.player.getFoodData().getFoodLevel()>=16)out.remove("eat");
+        }
+        return out;
+    }
+    private Map<String,Option> availableOptions(Minecraft m){
         var out=new LinkedHashMap<String,Option>();
         out.put("pause",new Option("暂停",()->{}));
         if(!test.isEmpty()){
@@ -270,18 +287,27 @@ final class SurvivalRun {
             out.put("fail",new Option("验收未通过",()->{}));
             out.put("inconclusive",new Option("证据不足",()->{}));
         }
-        if(j.finished)return out;
+        if(j.finished||test.startsWith("T03 模拟请求中断复核")||test.startsWith("T03 断流触发"))return out;
         var p=m.player;
-        var nearbyDrops=m.level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,p.getBoundingBox().inflate(10,5,10),e->e.isAlive()&&p.distanceToSqr(e)<121);
+        var nearbyDrops=m.level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,p.getBoundingBox().inflate(14,6,14),e->e.isAlive()&&p.distanceToSqr(e)<210&&DropPickup.fits(m,e));
         nearbyDrops.stream().map(e->SurvivalHands.item(e.getItem())).filter(id->id.matches("[a-z0-9_]{1,48}"))
             .distinct().sorted().limit(8).forEach(id->{
                 int want=count(m,id)+1;
                 out.put("pickup_"+id,new Option("拾取地面 "+id,()->start(m,"拾取 "+id,new FieldSkills.Collect(id,want))));
             });
+        if(test.equals(Reports.FOREST)||test.matches(".*(只捡|只拾取|只许捡).*")){
+            if(test.contains("原木"))out.keySet().removeIf(k->k.startsWith("pickup_")&&!k.endsWith("_log"));return out;
+        }
         if(!test.isEmpty()&&j.recorder.calls<=32)addTestOptions(m,out);
+        if(test.equals(Reports.LIGHT)&&count(m,"torch")>0){
+            var ore=GateRoute.nearest(m,b->b.is(Blocks.IRON_ORE),1,Set.of(),q->q.distSqr(p.blockPosition())<18*18);
+            if(ore!=null&&m.level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK,ore.above())<=5&&!m.level.canSeeSky(ore.above()))
+                out.put("dark_ore",new Option("靠近已发现的暗矿石",()->start(m,"前往暗矿",new Navigator(ore,2))));
+        }
+        if(Care.sick(m)&&count(m,"milk_bucket")>0&&!p.isUnderWater()&&!p.isOnFire())out.put("cure",new Option("喝牛奶清除全部效果，含增益",()->start(m,"清除异常状态",new Care("milk",1))));
         if(Combat.canEat(m))out.put("eat",new Option("进食",()->start(m,"进食",new Combat("eat",1))));
         if(Combat.threat(m))out.put("defend",new Option("自卫",()->start(m,"应对威胁",new Combat("defend",1))));
-        if(j.death!=null&&j.dimension.equals(j.deathWorld))out.put("recover",new Option("回收掉落",()->recover(m)));
+        if(j.death!=null&&j.dimension.equals(j.deathWorld)&&j.deaths<=4&&!Combat.threat(m))out.put("recover",new Option("回收掉落",()->recover(m)));
         if(m.level.dimension()==Level.END){
             if(!j.dragon)out.put("dragon",new Option("清水晶与击龙",()->start(m,"末地决战",new EndFight())));
             else out.put("exit",new Option("走返回门",()->{j.exitStarted=true;start(m,"穿过末地返回门",new GateRoute("exit"));}));
@@ -295,6 +321,14 @@ final class SurvivalRun {
             return out;
         }
         if(m.level.dimension()!=Level.OVERWORLD)return out;
+        if(!m.level.isBrightOutside()&&count(m,"oak_door")>0&&count(m,"torch")>0&&count(m,"cobblestone")>=23)
+            out.put("shelter",new Option("在空地搭临时避难所",()->start(m,"搭建避难所",new Shelter())));
+        if(Atlas.load(m).places.containsKey("家"))out.put("base",new Option("返回记录的家",()->start(m,"返回基地",new Atlas.Travel(Atlas.at(m,"家"),1))));
+        if(p.getHealth()<10||p.getFoodData().getFoodLevel()<7){
+            out.entrySet().removeIf(e->e.getKey().startsWith("pickup_"));
+            if(p.isInWater())out.put("shore",new Option("上岸",()->start(m,"寻找安全上岸点",new WaterCrossing(p.blockPosition()))));
+            if(Combat.canEat(m)||Combat.threat(m))return out;
+        }
         if(p.isInWater())out.put("shore",new Option("上岸",()->start(m,"寻找安全上岸点",new WaterCrossing(p.blockPosition()))));
         var back=Quarry.pendingReturn(m);
         if(back!=null)out.put("return",new Option("沿矿道返回",()->start(m,"沿矿道返回",back)));
@@ -358,7 +392,8 @@ final class SurvivalRun {
             if(n>count(m,id))out.put(id,new Option("狩猎收集至"+n,()->hunt(m,id,n)));
         }
         if(count(m,"bucket")>0)out.put("water",new Option("取水",()->start(m,"准备落地用水",new PoolCaster())));
-        if(GateRoute.nearNetherGate(m)!=null||count(m,"obsidian")>=10&&count(m,"flint_and_steel")>0)
+        if(p.getHealth()>=14&&p.getFoodData().getFoodLevel()>=14&&Combat.foodCount(m)>=3&&count(m,"flint_and_steel")>0
+            &&(GateRoute.nearNetherGate(m)!=null||count(m,"obsidian")>=10))
             out.put("nether",new Option("进入下界",()->{j.portal=new Journey.Point(p.blockPosition());start(m,"进入下界",new GateRoute("nether"));}));
         int batch=Math.min(count(m,"ender_pearl"),count(m,"blaze_powder")+2*count(m,"blaze_rod"));
         if(batch>0)out.put("eyes",new Option("制作末影之眼",()->craft(m,"ender_eye",eyes+batch)));
@@ -366,9 +401,12 @@ final class SurvivalRun {
         return out;
     }
     private void addTestOptions(Minecraft m,Map<String,Option> out){
+        if(test.contains("剪羊毛"))addTestSkill(m,out,"shear","sheep",1);
+        if(test.contains("挤奶"))addTestSkill(m,out,"milk","cow",1);
+        if(test.contains("整理背包"))addTestSkill(m,out,"sort","bag",1);
         if(test.matches("(?s).*(钓鱼|钓一|fish).*"))addTestSkill(m,out,"fish","fish",1);
         if(test.matches("(?s).*(睡觉|过夜|sleep).*"))addTestSkill(m,out,"act","sleep",1);
-        if(Navigator.enhanced()&&test.matches("(?s).*(农田|收割|收获|种田|收菜|农场|farm|harvest).*"))
+        if(test.matches("(?s).*(农田|收割|收获|种田|收菜|农场|farm|harvest).*"))
             for(String id:List.of("wheat","carrot","potato","beetroot","nether_wart","sugar_cane"))addTestSkill(m,out,"farm",id,1);
         if(test.matches("(?s).*(喂|繁殖|跟随|跟着|follow|feed|breed).*"))
             for(String id:List.of("cow","sheep","pig","chicken","rabbit","goat","horse")){
@@ -673,8 +711,13 @@ final class SurvivalRun {
             }
             var drops=m.level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
                 new net.minecraft.world.phys.AABB(where).inflate(7),e->e.isAlive()&&!missed.contains(e.getId())&&m.player.hasLineOfSight(e));
-            if(drops.isEmpty()||m.player.getInventory().getFreeSlot()<0)return true;
-            pickup=new DropPickup(drops.stream().min(Comparator.comparingDouble(e->m.player.distanceToSqr(e))).orElseThrow());return false;
+            if(Combat.threat(m))throw new IllegalStateException("死亡点附近有威胁");
+            var best=drops.stream().filter(e->DropPickup.fits(m,e)&&!e.isInLava()&&!e.isInWater()).min(Comparator.comparingDouble(e->{
+                var s=e.getItem();var id=SurvivalHands.item(s);
+                return m.player.distanceToSqr(e)-(s.isEnchanted()||id.contains("diamond")||id.contains("netherite")?500:s.isDamageableItem()?200:0);
+            })).orElse(null);
+            if(best==null)return true;
+            pickup=new DropPickup(best);return false;
         }
     }
 }

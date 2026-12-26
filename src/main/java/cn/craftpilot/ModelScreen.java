@@ -21,6 +21,8 @@ final class ModelScreen extends Screen {
     private EditBox model;
     private Button probe,refresh,pick,save;
     ModelScreen(){super(Component.literal("模型设置"));}
+    ModelScreen(Brain profile){this();address=profile.endpoint();selected=profile.model();env=Brain.SESSION;secret="";
+        compatible=profile.compatible();note="已载入档案，确认地址后重新粘贴 Key"; }
     private Button button(String text,int x,int y,int w,Runnable run){
         return addRenderableWidget(Button.builder(Component.literal(text),b->run.run()).bounds(x,y,w,20).build());
     }
@@ -28,6 +30,8 @@ final class ModelScreen extends Screen {
         var box=addRenderableWidget(new EditBox(font,x,y,w,20,Component.literal(name)));
         box.setMaxLength(max);box.setValue(value);return box;
     }
+    void abortRequests(){if(pending!=null||fetching!=null){reset();note="请求已取消";updateButtons();}}
+    @Override public void removed(){reset();super.removed();}
     private void reset(){
         if(pending!=null)pending.cancel(true);
         if(fetching!=null)fetching.cancel(true);
@@ -127,7 +131,7 @@ final class ModelScreen extends Screen {
         try{
             var b=candidate();
             b.save(FabricLoader.getInstance().getConfigDir().resolve("craftpilot.json"));
-            Brain.useKey(b.endpoint(),secret);Pilot.load();onClose();
+            Control.remember(b);Brain.useKey(b.endpoint(),secret);Pilot.load();onClose();
         }catch(java.io.IOException e){note="无法写入配置文件";}
         catch(RuntimeException e){note="请检查地址与模型名，远程仅支持 HTTPS";}
     }

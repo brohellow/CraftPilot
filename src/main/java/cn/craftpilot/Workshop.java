@@ -61,6 +61,7 @@ final class Workshop implements RunStep {
             if(WOOD.contains(species))return new Recipe(id,species+(Set.of("crimson","warped").contains(species)?"_stem":"_log"),"M");
         }
         var direct=switch(id){
+            case "cake"->new Recipe("cake","","aaa/bcb/ddd",Map.of('a',"milk_bucket",'b',"sugar",'c',"egg",'d',"wheat"));
             case "stick" -> new Recipe(id,"planks","M/M");
             case TABLE -> new Recipe(id,"planks","MM/MM");
             case "chest" -> new Recipe(id,"planks","MMM/M M/MMM");
@@ -180,7 +181,7 @@ final class Workshop implements RunStep {
             ItemStack s=inv.getItem(i);
             if(matches(s,id) && (!ingredientsOnly || plain(s)))n+=s.getCount();
         }
-        return n;
+        return ingredientsOnly?Math.max(0,n-Intent.reserve(id)):n;
     }
     private static boolean plain(ItemStack s){return s.getCustomName()==null && !s.isEnchanted() && s.getComponentsPatch().isEmpty();}
     private static Slot find(Minecraft m,AbstractContainerMenu menu,String id,boolean plainOnly){
@@ -188,7 +189,7 @@ final class Workshop implements RunStep {
         for(Slot slot:menu.slots){
             if(slot.container!=m.player.getInventory() || slot.getContainerSlot()>=36 || !slot.mayPickup(m.player))continue;
             var stack=slot.getItem();
-            if(!matches(stack,id) || (plainOnly && !plain(stack)))continue;
+            if(!matches(stack,id) || (plainOnly && (!plain(stack)||usable(m,id)<1||usable(m,SurvivalHands.item(stack))<1)))continue;
             if(best==null || stack.getCount()<best.getItem().getCount())best=slot;
         }
         return best;
@@ -252,7 +253,25 @@ final class Workshop implements RunStep {
         if(s.getContainerSlot()!=index)click(m,menu,s.index,index,ContainerInput.SWAP);
         m.player.getInventory().setSelectedSlot(index);
     }
-    private static Recipe nextRecipe(Minecraft m,String item){
+    static Map<String,Integer> shortage(Minecraft m,String id,int n){
+        var missing=new TreeMap<String,Integer>();var pool=new HashMap<String,Integer>();
+        require(m,id,n,pool,missing,new HashSet<>());return missing;
+    }
+    private static void require(Minecraft m,String id,int n,Map<String,Integer> pool,Map<String,Integer> missing,Set<String> stack){
+        int have=pool.computeIfAbsent(id,k->usable(m,k));pool.put(id,Math.max(0,have-n));n-=have;
+        if(n<=0)return;
+        if(stack.size()>12||!stack.add(id))throw new IllegalStateException("配方存在循环 "+id);
+        var r=recipe(id);
+        if(r==null){missing.merge(id,n,Integer::sum);stack.remove(id);return;}
+        int yield=switch(id){case "stick","torch","arrow","bowl"->4;case "ladder","paper"->3;case "iron_bars","rail"->16;case "blaze_powder"->2;default->id.equals("planks")||id.endsWith("_planks")?4:1;};
+        int batches=(n+yield-1)/yield;pool.put(id,batches*yield-n);
+        var required=new TreeMap<String,Integer>();
+        for(char t:r.shape.toCharArray())if(t!=' '&&t!='/')required.merge(r.ingredient(t),batches,Integer::sum);
+        required.forEach((k,v)->require(m,k,v,pool,missing,stack));stack.remove(id);
+    }
+    private static Recipe nextRecipe(Minecraft m,String item){return nextRecipe(m,item,new HashSet<>());}
+    private static Recipe nextRecipe(Minecraft m,String item,Set<String> seen){
+        if(seen.size()>12||!seen.add(item))throw new IllegalStateException("避免循环合成 "+item);
         Recipe r=recipe(item);
         if(r==null)throw new IllegalStateException("缺少材料 "+item);
         if(!r.ingredients.isEmpty()){
@@ -261,8 +280,7 @@ final class Workshop implements RunStep {
             for(var entry:required.entrySet()){
                 String id=entry.getKey();
                 if(quantity(m,id,true)>=entry.getValue())continue;
-                if(Set.of("stick","planks","paper","book","chest","crafting_table","redstone_torch","iron_bars").contains(id))
-                    return nextRecipe(m,id);
+                if(recipe(id)!=null)return nextRecipe(m,id,seen);
                 throw new IllegalStateException("缺少材料 "+id+"，需要 "+entry.getValue()+" 个");
             }
             return r;
@@ -272,11 +290,11 @@ final class Workshop implements RunStep {
             if(required==0)continue;
             String ingredient=r.ingredient(token);
             if(required<=quantity(m,ingredient,true))continue;
-            if(Set.of("stick","blaze_powder").contains(ingredient))return nextRecipe(m,ingredient);
+            if(Set.of("stick","blaze_powder").contains(ingredient))return nextRecipe(m,ingredient,seen);
             throw new IllegalStateException("缺少材料 "+ingredient+"，需要 "+required+" 个");
         }
         if(r.need('M')>quantity(m,r.material,true)){
-            if(r.material.equals("planks")||r.material.endsWith("_planks"))return nextRecipe(m,r.material);
+            if(r.material.equals("planks")||r.material.endsWith("_planks"))return nextRecipe(m,r.material,seen);
             if(r.material.equals("log")||r.material.endsWith("_log")||r.material.endsWith("_stem"))
                 throw new IllegalStateException("缺少原木，请采集后继续合成 "+item);
             throw new IllegalStateException("缺少材料 "+r.material+"，需要 "+r.need('M')+" 个");
@@ -302,6 +320,12 @@ final class Workshop implements RunStep {
         if(!batchMenu.getCarried().isEmpty())throw new IllegalStateException("鼠标物品发生变化，暂停合成");
         if(++timeout>100)throw new IllegalStateException("未收到合成结果："+batch.output);
         if(taken){
+            if(batch.output.equals("cake")){
+                for(var cell:batchMenu.getInputGridSlots())if(cell.hasItem()){
+                    if(!matches(cell.getItem(),"bucket"))throw new IllegalStateException("非预期合成余料");
+                    click(m,batchMenu,cell.index,0,ContainerInput.QUICK_MOVE);delay=3;return;
+                }
+            }
             if(count(m,batch.output)>previous && batchMenu.getInputGridSlots().stream().noneMatch(Slot::hasItem)){
                 batch=null;batchMenu=null;delay=2;
             }

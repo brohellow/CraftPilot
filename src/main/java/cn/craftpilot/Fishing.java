@@ -17,6 +17,12 @@ final class Fishing implements RunStep {
     private static int fish(Minecraft m){
         return Workshop.count(m,"cod")+Workshop.count(m,"salmon")+Workshop.count(m,"pufferfish")+Workshop.count(m,"tropical_fish");
     }
+    public void cancel(Minecraft m){
+        if(cast&&m.player!=null&&m.player.fishing!=null&&SurvivalHands.item(m.player.getMainHandItem()).equals("fishing_rod")){
+            var inv=m.player.getInventory();inv.setSelectedSlot((inv.getSelectedSlot()+1)%9);
+        }
+        cast=false;
+    }
     public boolean tick(Minecraft m){
         var p=m.player;
         if(++ticks>6000||!p.onGround()||p.isInWater())throw new IllegalStateException("请站在安全岸边朝向水面");
@@ -27,6 +33,7 @@ final class Fishing implements RunStep {
         if(!cast){
             if(p.fishing!=null)throw new IllegalStateException("已有鱼漂，请手动收杆");
             if(!Combat.equip(m,"fishing_rod"))return false;
+            if(Vitals.worn(p.getMainHandItem()))throw new IllegalStateException("鱼竿耐久不足，请先更换");
             var eye=p.getEyePosition();
             var hit=m.level.clip(new ClipContext(eye,eye.add(p.getLookAngle().scale(22)),ClipContext.Block.COLLIDER,ClipContext.Fluid.SOURCE_ONLY,p));
             if(hit.getType()!=HitResult.Type.BLOCK||!m.level.getFluidState(hit.getBlockPos()).is(FluidTags.WATER))

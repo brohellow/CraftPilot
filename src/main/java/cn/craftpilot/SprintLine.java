@@ -60,6 +60,15 @@ final class SprintLine {
     }
     void stop(Minecraft m){controls.stop(m);}
     String status(){return mode+" · 剩余约 "+Math.round(best)+" 格";}
+    private boolean safeBrake(Minecraft m,double dx,double dz,double length){
+        var grid=new Navigator.Terrain(m.level);var p=m.player;
+        for(int i=1;i<=4;i++){
+            var q=BlockPos.containing(p.getX()+dx/length*i,p.getY(),p.getZ()+dz/length*i);
+            for(var b:java.util.List.of(q,q.north(),q.south(),q.west(),q.east()))
+                if(!grid.stand(b)||m.level.getBlockState(b.below()).hasBlockEntity())return false;
+        }
+        return true;
+    }
     boolean advance(Minecraft m,Navigator.Grid grid){
         var p=m.player;
         double dx=goal.getX()+.5-p.getX(),dz=goal.getZ()+.5-p.getZ();
@@ -69,7 +78,7 @@ final class SprintLine {
             || !clear(grid,p.getX(),p.getZ(),goal,7,false))return false;
         if(distance<.25)return false;
         p.setYRot((float)Math.toDegrees(Math.atan2(-dx,dz)));
-        boolean run=left>=2.5 && canRun(m);
+        boolean run=left>=3 && canRun(m)&&safeBrake(m,dx,dz,distance);
         boolean jump=run && ++jumpAge>=12 && left>=7 && p.onGround() && p.isSprinting()
             && p.getFoodData().getFoodLevel()>=14 && p.getDeltaMovement().horizontalDistance()>.1
             && clear(grid,p.getX(),p.getZ(),goal,7,true);

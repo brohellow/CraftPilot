@@ -1,0 +1,40 @@
+{
+  "title": "白色圆顶天文馆",
+  "wall": "white_concrete",
+  "roof": "blue_concrete",
+  "trim": "gold_block",
+  "parts": [
+    {
+      "type": "dome",
+      "x": 0,
+      "z": 20,
+      "w": 15,
+      "d": 15,
+      "h": 8
+    },
+    {
+      "type": "tower",
+      "x": -10,
+      "z": 10,
+      "w": 7,
+      "d": 7,
+      "h": 10
+    },
+    {
+      "type": "tower",
+      "x": 10,
+      "z": 10,
+      "w": 7,
+      "d": 7,
+      "h": 10
+    },
+    {
+      "type": "pool",
+      "x": 0,
+      "z": 5,
+      "w": 15,
+      "d": 5,
+      "h": 3
+    }
+  ]
+}

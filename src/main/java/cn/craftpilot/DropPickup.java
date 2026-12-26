@@ -15,12 +15,50 @@ final class DropPickup implements RunStep {
     private BlockPos aimed;
     private int age,waiting,checked,stalled,jumps,walkTicks,runTicks,initial=-1;
     private boolean recorded;
+    private net.minecraft.world.phys.Vec3 shared;
+    private int group=1,gone;private List<ItemEntity> companions=List.of();
+    private String terrain="未分类";
+    static boolean fits(Minecraft m,ItemEntity e){
+        var inv=m.player.getInventory();var incoming=e.getItem();
+        if(inv.getFreeSlot()>=0)return true;
+        for(int i=0;i<36;i++){
+            var s=inv.getItem(i);
+            if(s.getCount()<s.getMaxStackSize()&&net.minecraft.world.item.ItemStack.isSameItemSameComponents(s,incoming))return true;
+        }
+        return false;
+    }
+    static DropPickup choose(Minecraft m,List<ItemEntity> candidates){
+        var p=m.player;var box=p.getBoundingBox();
+        var items=candidates.stream().filter(e->fits(m,e)).sorted(Comparator.comparingDouble(p::distanceToSqr)).limit(20).toList();
+        if(items.isEmpty())return null;
+        var result=new DropPickup(items.getFirst());
+        if(items.size()==1)return result;
+        var grid=new Navigator.Terrain(m.level);double best=Double.MAX_VALUE;
+        for(var a:items)for(var b:items){
+            if(!a.onGround()||!b.onGround()||a.distanceToSqr(b)>10)continue;
+            double x=(a.getX()+b.getX())/2,z=(a.getZ()+b.getZ())/2;
+            double dx=x-p.getX(),dz=z-p.getZ(),dist=Math.hypot(dx,dz);
+            if(dist>8)continue;
+            var moved=box.move(dx,0,dz).deflate(.12,0,.12);
+            int count=0;ItemEntity first=null;
+            for(var e:items)if(e.onGround()&&touches(moved,e.getBoundingBox())){count++;if(first==null)first=e;}
+            if(count<2||count<result.group||count==result.group&&dist>=best)continue;
+            if(!SprintLine.clear(grid,p.getX(),p.getZ(),dx,dz,p.blockPosition().getY(),dist,false))continue;
+            result=new DropPickup(first);result.shared=p.position().add(dx,0,dz);result.group=count;best=dist;
+        }
+        if(result.shared!=null){
+            var v=result.shared;var goal=box.move(v.x-p.getX(),0,v.z-p.getZ());
+            result.companions=items.stream().filter(e->touches(goal,e.getBoundingBox())).toList();
+        }
+        return result;
+    }
     private final String id;
     private double best=Double.MAX_VALUE;
     private String message="接近掉落物";
     private final boolean shaft;
     DropPickup(ItemEntity item){this(item,false);}
     DropPickup(ItemEntity item,boolean shaft){this.item=item;this.shaft=shaft;this.id=SurvivalHands.item(item.getItem());}
+    boolean groupPending(){return shared!=null&&companions.stream().anyMatch(e->e.isAlive());}
     public String status(){return message;}
     private void stop(Minecraft m){
         controls.stop(m);
@@ -30,8 +68,12 @@ final class DropPickup implements RunStep {
         stop(m);
         if(recorded||initial<0||m.player==null||m.level==null)return;
         recorded=true;
-        var data=Map.of("item",id,"ticks",age,"walk",walkTicks,"sprint",runTicks,"jumps",jumps,
-            "nodes",checked,"inventoryDelta",Workshop.count(m,id)-initial,"entityGone",!item.isAlive());
+        var data=new LinkedHashMap<String,Object>();
+        data.put("terrain",terrain);data.put("group",group);
+        int delta=Workshop.count(m,id)-initial;
+        data.put("outcome",delta>0?"入包":!item.isAlive()?"消失未入包":"中断");
+        data.putAll(Map.of("item",id,"ticks",age,"walk",walkTicks,"sprint",runTicks,"jumps",jumps,
+            "nodes",checked,"inventoryDelta",Workshop.count(m,id)-initial,"entityGone",!item.isAlive()));
         if(Pilot.run!=null)Pilot.run.j.recorder.write(m,Pilot.run.j,"pickup",data);
         if(Pilot.job!=null)Pilot.job.event("pickup",data);
     }
@@ -52,10 +94,25 @@ final class DropPickup implements RunStep {
                 ||p.isInWater()||p.isOnFire()||p.getAbilities().flying||p.fallDistance>1.6)
             return fail(m,"拾取路线不安全");
         if(initial<0&&id.matches("[a-z0-9_]{1,64}"))initial=Workshop.count(m,id);
-        if(!item.isAlive()||item.getItem().isEmpty()){cancel(m);return true;}
+        if(age==0){
+            var q=item.blockPosition().below();terrain=Pilot.block(m,q).endsWith("_leaves")?"树叶":
+                java.util.stream.Stream.of(q.north(),q.south(),q.east(),q.west()).anyMatch(v->Pilot.block(m,v.above()).endsWith("_log"))?"树根":
+                q.getY()+1!=p.blockPosition().getY()||java.util.stream.Stream.of(q.north(),q.south(),q.east(),q.west()).anyMatch(v->m.level.getBlockState(v).isAir())?"斜坡":"平地";
+        }
+        if(!item.isAlive()&&groupPending()&&age<60&&shared.distanceToSqr(p.position())>.06&&p.onGround()){
+            double x=shared.x-p.getX(),z=shared.z-p.getZ();
+            if(SprintLine.clear(new Navigator.Terrain(m.level),p.getX(),p.getZ(),x,z,p.blockPosition().getY(),Math.hypot(x,z),false)){
+                p.setYRot((float)Math.toDegrees(Math.atan2(-x,z)));controls.set(m,true,false,false);walkTicks++;age++;message="顺路拾取同组物品";return false;
+            }
+        }
+        if(!item.isAlive()||item.getItem().isEmpty()){
+            stop(m);if(initial>=0&&Workshop.count(m,id)<=initial&&++gone<=6)return false;
+            cancel(m);return true;
+        }
         if(++age>180)return fail(m,"拾取超时");
         var body=p.getBoundingBox();var box=item.getBoundingBox();
-        if(touches(body,box)){
+        if(shared!=null&&(!touches(body.move(shared.x-p.getX(),0,shared.z-p.getZ()),box)||age>40||shared.distanceToSqr(p.position())<.04))shared=null;
+        if(touches(body,box)&&shared==null){
             stop(m);message="已在拾取范围，等待背包更新";
             if(++waiting>26)return fail(m,"掉落物未进入背包");
             return false;
@@ -63,7 +120,16 @@ final class DropPickup implements RunStep {
         waiting=0;
         var grid=new Navigator.Terrain(m.level);
         var here=p.blockPosition();
-        var center=box.getCenter();
+        var center=shared!=null?shared:box.getCenter();
+        if(!item.onGround()&&item.getDeltaMovement().y<-.02){
+            var v=item.getDeltaMovement();var pos=center;
+            for(int i=0;i<6;i++){
+                var next=pos.add(v);
+                if(!grid.open(BlockPos.containing(next)))break;
+                pos=next;v=v.add(0,-.04,0).scale(.98);
+            }
+            center=pos;
+        }
         double dx=center.x-p.getX(),dz=center.z-p.getZ(),distance=Math.hypot(dx,dz);
         if(distance>18)return fail(m,"掉落物已超出附近范围");
         if(detour!=null){
@@ -83,7 +149,7 @@ final class DropPickup implements RunStep {
         }
         if(distance<best-.04){best=distance;stalled=0;}else stalled++;
         // Stop before the item's block. It can be occupied, in the air, or just over an edge.
-        double left=Math.max(0,distance-1.04);
+        double left=Math.max(0,distance-(shared!=null?.10:1.04));
         boolean heightOK=box.maxY>body.minY-.5&&(box.minY<body.maxY+.5||falling||box.minY<body.maxY+1.62);
         if(heightOK&&left>.01&&stalled<9&&SprintLine.clear(grid,p.getX(),p.getZ(),dx,dz,here.getY(),left,false)){
             p.setYRot((float)Math.toDegrees(Math.atan2(-dx,dz)));

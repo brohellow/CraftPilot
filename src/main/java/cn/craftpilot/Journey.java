@@ -22,6 +22,22 @@ final class Journey {
     long ticks;
     boolean stronghold,baseline,dragon,exitStarted,credits,finished,emptyStart;
     Point netherEntry,portal,death;
+    record Crossing(String from,Point departure,String to,Point arrival,long tick){}
+    List<Crossing> crossings=new ArrayList<>();
+    transient Point departing;
+    transient String gateDimension;
+    void enter(String dim,BlockPos pos){
+        departing=new Point(pos);gateDimension=dim;
+    }
+    void arrived(Minecraft m){
+        if(departing==null)return;
+        var dim=m.level.dimension().identifier().toString();
+        if(!dim.equals(gateDimension)){
+            crossings.add(new Crossing(gateDimension,departing,dim,new Point(m.player.blockPosition()),ticks));
+            while(crossings.size()>64)crossings.removeFirst();
+        }
+        departing=null;
+    }
     String deathWorld="",phase="准备出发",last="",dimension="",updated="";
     List<Event> events=new ArrayList<>();
     private transient Path file;

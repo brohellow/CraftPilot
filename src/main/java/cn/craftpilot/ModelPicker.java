@@ -50,7 +50,8 @@ final class ModelPicker extends Screen {
             if(!row.visible)continue;
             String id=matches.get(at),name=(id.equals(current)?"[当前]  ":"")+id;
             row.setMessage(Component.literal(font.width(name)>274?font.plainSubstrByWidth(name,262)+"…":name));
-            row.setTooltip(Tooltip.create(Component.literal(id)));
+            String hint=id.toLowerCase(Locale.ROOT).matches(".*(embedding|rerank|tts|whisper|image).*")?"名称提示可能不支持聊天":"聊天能力待单独验证";
+            row.setTooltip(Tooltip.create(Component.literal(id+" · "+hint)));
         }
         back.active=page>0;next.active=(page+1)*rows.length<matches.size();
     }

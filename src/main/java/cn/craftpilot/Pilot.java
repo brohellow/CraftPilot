@@ -26,13 +26,19 @@ public final class Pilot {
     private static boolean k,j;
     private static LocalPlayer last;
     private static Task task;
+    static CompletableFuture<?> pending(){return run!=null?run.pending():job!=null?job.pending():task!=null?task.pending:null;}
     static Mission job;
     static SurvivalRun run;
+    static Crew crew;
     private static final Gson JSON=new Gson();
     public static boolean mining(){return (run!=null && run.mining())||(task!=null && task.mining!=null)||(job!=null&&job.mining());}
-    static boolean active(){return task!=null||job!=null||run!=null;}
+    static boolean active(){return task!=null||job!=null||run!=null||crew!=null;}
     public static void tick(Minecraft m) {
         try {
+            var future=pending();
+            if(Control.intercept(m,future))return;
+            if(crew!=null){String end=crew.advance(m);if(end!=null)stop(m,end);return;}
+            if(active()){Atlas.observe(m);Atlas.dangers(m);}
             if(run!=null){
                 last=m.player;
                 boolean open=InputConstants.isKeyDown(m.getWindow(),75),brake=InputConstants.isKeyDown(m.getWindow(),74);
@@ -48,13 +54,14 @@ public final class Pilot {
             if(last!=m.player){
                 stop(m,"已切换角色");
                 last=m.player;
-                if(last!=null){load();notice(m,"K 打开方舟助手，J 急停");}
+                if(last!=null){load();String components=Integration.checkComponents();
+                    notice(m,"K 打开方舟助手，J 急停"+(components.isEmpty()?"":" · "+components));}
             }
             if(m.player==null || m.level==null || m.gameMode==null){stop(m,"已离开世界");return;}
             boolean open=InputConstants.isKeyDown(m.getWindow(),75), brake=InputConstants.isKeyDown(m.getWindow(),74);
             boolean pressed=open&&!k,halt=brake&&!j;k=open;j=brake;
             if(halt || (m.gui.screen()!=null && (job==null||!job.ownsScreen(m))) || m.gui.overlay()!=null || !m.isWindowActive() || m.isPaused()
-                || !m.player.isAlive() || m.player.isSpectator() || m.player.isPassenger() || m.player.isOnFire()
+                || !m.player.isAlive() || m.player.isSpectator() || m.player.isPassenger()&&(job==null||!job.riding()) || m.player.isOnFire()
                 || m.player.isInLava() || m.player.getHealth()<=6 || (task!=null && (task.world!=m.level || m.player.getHealth()<task.hp))){
                 stop(m,halt?"已急停":!m.isWindowActive()?"游戏窗口已切出，任务暂停":m.gui.screen()!=null?"打开界面，任务暂停":m.isPaused()?"游戏已暂停":"角色状态变化，任务暂停");return;
             }
@@ -67,7 +74,7 @@ public final class Pilot {
             }else if(task!=null)task.advance(m);
         } catch(Exception ex) {
             String msg=ex instanceof IllegalStateException&&ex.getMessage()!=null ? ex.getMessage():"操作失败，已停机";
-            stop(m,msg);LOG.warning("tick: "+ex.getClass().getSimpleName()+" / "+msg);
+            Recovery.note(m,msg);stop(m,msg);LOG.warning("tick: "+ex.getClass().getSimpleName()+" / "+msg);
         }
     }
     static void load(){
@@ -103,7 +110,7 @@ public final class Pilot {
     }
     static void resume(Minecraft m){
         stop(m,"切换任务");
-        try{job=Mission.resume(m);}catch(Exception ex){notice(m,ex.getMessage());}
+        try{job=Mission.resume(m);}catch(Exception ex){Control.previewNext=false;notice(m,ex.getMessage());}
     }
     static void construct(Minecraft m,Site site){
         stop(m,"启动建筑");
@@ -112,6 +119,7 @@ public final class Pilot {
     }
     static void notice(Minecraft m,String s){
         status=s;
+        if(active()&&Control.cfg.speech)Control.speak(m,s);
         if(m.player!=null)m.player.sendOverlayMessage(Component.literal("方舟  ·  "+s));
     }
     static void survive(Minecraft m){survive(m,false);}
@@ -122,13 +130,18 @@ public final class Pilot {
         catch(IllegalStateException ex){notice(m,ex.getMessage());}
     }
     static void stop(Minecraft m,String s){
+        boolean active=active();
+        try{finish(m,s);}finally{if(active)Control.release(m);}
+    }
+    private static void finish(Minecraft m,String s){
+        if(crew!=null){var old=crew;crew=null;old.release(m);notice(m,s);}
         if(run!=null){
-            var old=run;run=null;
-            try{old.close(m,s);}finally{notice(m,s);}
+            var old=run;
+            try{old.close(m,s);}finally{run=null;notice(m,s);}
         }
         if(job!=null){
-            Mission old=job;job=null;
-            try{old.close(m,s);}finally{notice(m,s);}
+            Mission old=job;
+            try{old.close(m,s);}finally{job=null;notice(m,s);}
         }
         if(task==null)return;
         Task old=task;task=null;old.release();
@@ -177,7 +190,7 @@ public final class Pilot {
         final Deque<BlockPos> plan=new ArrayDeque<>();
         final Vec3 origin;
         Action action;
-        CompletableFuture<Action> pending;
+        CompletableFuture<Action> pending;Control.Guard guard;
         KeyMapping key;
         int duration,cooldown,steps,age,attempts,placed,waited;
         Block material;
@@ -329,15 +342,16 @@ public final class Pilot {
                 action=null;placed=0;
             }
             if(pending==null){
-                if(++steps>model.maxSteps()){stop(m,"已到 AI 步数上限");return;}
+                if(++steps>Math.min(model.maxSteps(),Control.cfg.limit())){stop(m,"已到 AI 步数上限");return;}
                 JsonObject o=observe(m);
                 Sense.enrich(m,o,allowMining);
                 if(goal.equals(EXPLORE))o.getAsJsonArray("mineable").asList().removeIf(e->!e.getAsJsonArray().get(3).getAsString().endsWith("_log"));
                 if(memory!=null && Sense.solo(m))o.add("pastExamples",memory.recall(context(m)));
                 Vec3 d=p.position().subtract(origin);
                 o.add("displacement",JSON.toJsonTree(new double[]{d.x,d.y,d.z}));
-                pending=model.next(goal,o,history);
+                guard=new Control.Guard(m);pending=model.next(goal,o,history);
             }
+            if(guard.stale(m)){stop(m,"现场变化，已废弃回复");return;}
             if(!pending.isDone()){if(age%20==1)notice(m,"AI 思考中  "+steps+" / "+model.maxSteps()+"    J 停止");return;}
             try{
                 Action a=pending.join();pending=null;

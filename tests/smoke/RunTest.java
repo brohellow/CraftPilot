@@ -27,6 +27,7 @@ final class RunTest {
     }
     static void advance(Minecraft m){
         try{
+            if(mode.startsWith("lab-")){ModelLab.advance(m,mode);return;}
             ticks++;
             if(ticks>Integer.getInteger("pilot.limit",7200) || Files.exists(m.gameDirectory.toPath().resolve("STOP"))){
                 done(m,"BUDGET "+Pilot.status);return;
