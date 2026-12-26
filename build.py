@@ -24,8 +24,10 @@ def build(src,out,name,resources=None,extra=''):
  return name
 if __name__=='__main__':
  prepare(True)
- mod=build('src/main/java','classes',dest/'CraftPilot-0.7.4+26.2.jar','src/main/resources',';'+str(cheesecake()))
+ mod=build('src/main/java','classes',dest/'CraftPilot-0.7.5+26.2.jar','src/main/resources',';'+str(cheesecake()))
  print(mod)
  if '--test' in sys.argv:
   build('tests/unit','unit',cache/'tests.jar',extra=';'+str(mod))
   subprocess.run([jdk/'java','-ea','-cp',cp+';'+str(mod)+';'+str(cache/'tests.jar'),'cn.craftpilot.Check'],check=True)
+ from github_sync import after
+ after('build')

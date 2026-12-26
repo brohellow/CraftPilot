@@ -11,7 +11,7 @@ import net.minecraft.world.phys.*;
 import com.mojang.blaze3d.platform.InputConstants;
 
 final class Control {
-    static final String VERSION="0.7.4";
+    static final String VERSION="0.7.5";
     static class Settings {
         boolean mineSupply=false,shareMemory=false,allowBed=true,mapIdle=false;
         boolean pause=true,preview=false,manual=true,side=true,labels=true,route=true,speech=false;

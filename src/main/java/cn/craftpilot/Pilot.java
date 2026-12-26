@@ -34,6 +34,7 @@ public final class Pilot {
     public static boolean mining(){return (run!=null && run.mining())||(task!=null && task.mining!=null)||(job!=null&&job.mining());}
     static boolean active(){return task!=null||job!=null||run!=null||crew!=null;}
     public static void tick(Minecraft m) {
+        PlayerDemo.tick(m);
         if(!active()){advanceTick(m);return;}
         long begin=System.nanoTime();
         try{advanceTick(m);}finally{Perf.frame(begin);}

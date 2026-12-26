@@ -15,6 +15,7 @@ def rows(path):
 data={}
 exclude={'pass','fail','pause','inconclusive','review','inspect','observe'}
 for folder in sorted((root/'.build').glob('pilot-sandbox-lab-*/CraftPilotMemory/records')):
+ if (folder.parents[1]/'holdout.json').exists():continue
  for summary in rows(folder/'comparisons.jsonl'):
   if summary.get('model')!='qwen3:8b' or summary.get('verdict')!='pass' or summary.get('case') not in ('A01','A09','G01'):continue
   events=list(rows(folder/pathlib.Path(summary['file']).name))
@@ -55,3 +56,5 @@ for i in range(100):
 result=dict(samples=len(samples),scenes=len(set(s['scene'] for s in samples)),actions=actions,features=keys,teacher='qwen3:8b',deployment='offline-only',weights={k:v.tolist() for k,v in model.state_dict().items()})
 (out/'policy.json').write_text(json.dumps(result),encoding='utf8')
 print(len(samples),result['scenes'],actions)
+from github_sync import after
+after('policy',out)

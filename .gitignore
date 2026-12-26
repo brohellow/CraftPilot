@@ -1,0 +1,16 @@
+/*
+!/.gitignore
+!/*.py
+!/*.md
+!/*.html
+!/*.cmd
+!/src/
+!/tests/
+!/snapshots/
+**/__pycache__/
+*.pyc
+*.jsonl
+.env*
+*.pem
+*.key
+**/credentials/

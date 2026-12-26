@@ -5,6 +5,7 @@ import net.minecraft.util.Mth;
 public final class Hud {
     public static void draw(GuiGraphicsExtractor g){
         var m=Minecraft.getInstance();
+        PlayerDemo.hud(m,g);
         if(!Pilot.active()||m.player==null||m.level==null||m.gui.screen()!=null)return;
         if(Control.cfg.labels){
         int right=Math.min(285,g.guiWidth()-12);

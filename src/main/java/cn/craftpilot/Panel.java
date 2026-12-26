@@ -24,11 +24,12 @@ final class Panel extends PilotScreen {
         input=addRenderableWidget(new EditBox(font,x,y,288,20,Component.literal("任务")));
         input.setMaxLength(240);input.setValue(old);input.setHint(Component.literal("例如 跑到坐标100,64,20 或 从零做石镐"));
         setInitialFocus(input);
-        button("技能示例",x,y+24,70,()->minecraft.gui.setScreen(new SkillBook()));
-        button("附近拾取",x+73,y+24,70,()->preset("只捡三块原木，不砍树"));
-        button("任务队列",x+146,y+24,69,()->minecraft.gui.setScreen(new Dashboard(13))).active=Sense.solo(minecraft);
-        button("个人地图",x+218,y+24,70,()->minecraft.gui.setScreen(new Cartography())).active=Sense.solo(minecraft);
+        button("技能示例",x,y+24,54,()->minecraft.gui.setScreen(new SkillBook()));
+        button("附近拾取",x+57,y+24,54,()->preset("只捡三块原木，不砍树"));
+        button("任务队列",x+114,y+24,54,()->minecraft.gui.setScreen(new Dashboard(13))).active=Sense.solo(minecraft);
+        button("个人地图",x+171,y+24,54,()->minecraft.gui.setScreen(new Cartography())).active=Sense.solo(minecraft);
         boolean ai=RunAdvisor.available(Pilot.brain),solo=Sense.solo(minecraft);
+        button(PlayerDemo.label(),x+228,y+24,60,()->minecraft.gui.setScreen(new PlayerDemo())).active=solo;
         button("本地执行",x,y+53,92,()->run(0)).setTooltip(Tooltip.create(Component.literal("回车执行已支持的口令，不发模型请求")));
         var ask=button("AI 执行",x+96,y+53,92,()->run(1));ask.active=ai;
         ask.setTooltip(Tooltip.create(Component.literal(ai?"用当前所选模型规划任务，可能计费":"请先在模型设置保存服务、模型及密钥")));

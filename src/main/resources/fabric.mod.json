@@ -1,1 +1,1 @@
-{"schemaVersion":1,"id":"craftpilot","version":"0.7.4","name":"方舟助手 · CraftPilot","description":"通过本地动作或兼容 Chat Completions 的模型控制你的角色。按 K 开始，按 J 急停。","environment":"client","mixins":["craftpilot.mixins.json"],"depends":{"fabricloader":">=0.19.3","minecraft":"26.2","java":">=25"}}
+{"schemaVersion":1,"id":"craftpilot","version":"0.7.5","name":"方舟助手 · CraftPilot","description":"通过本地动作或兼容 Chat Completions 的模型控制你的角色。按 K 开始，按 J 急停。","environment":"client","mixins":["craftpilot.mixins.json"],"depends":{"fabricloader":">=0.19.3","minecraft":"26.2","java":">=25"}}
