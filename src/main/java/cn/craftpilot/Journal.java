@@ -61,6 +61,14 @@ final class Journal {
             }catch(IOException e){error=true;Pilot.LOG.warning("无法保存本地记忆 "+file.getFileName());}
         });
     }
+    static void append(Path file,String line){
+        IO.execute(()->{
+            try{
+                Files.createDirectories(file.getParent());
+                Files.writeString(file,line+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);
+            }catch(IOException e){error=true;Pilot.LOG.warning("无法保存挑战记录");}
+        });
+    }
     static void flush(){try{IO.submit(()->{}).get(3,TimeUnit.SECONDS);}catch(Exception ex){error=true;}}
     static void learn(String goal,List<Directive> steps) {
         if(steps.isEmpty())return;

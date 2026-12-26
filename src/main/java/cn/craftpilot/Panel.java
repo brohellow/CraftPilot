@@ -26,15 +26,16 @@ final class Panel extends Screen {
         button("从零做石镐",x+73,y+24,70,()->preset("从零做石镐并装备到第2格"));
         button("智能找树",x+146,y+24,69,()->preset("采集3块原木"));
         button("建造皇宫",x+218,y+24,70,()->preset("给我造一座带中轴院落、红墙金顶的中式皇宫。"));
-        boolean ai=Pilot.brain!=null,solo=Sense.solo(minecraft);
+        boolean ai=RunAdvisor.available(Pilot.brain),solo=Sense.solo(minecraft);
         button("本地执行",x,y+53,92,()->run(0));
         button("AI 执行",x+96,y+53,92,()->run(1)).active=ai;
         button("AI 建筑设计",x+192,y+53,96,()->run(2)).active=ai&&solo;
         button("继续中断的任务",x,y+77,140,()->{onClose();Pilot.resume(minecraft);}).active=solo;
         if(solo)try{site=Site.load(minecraft);}catch(Exception ignored){}
         button("蓝图与施工",x+144,y+77,144,()->minecraft.gui.setScreen(new PlanView(site))).active=site!=null;
-        button("自主通关  ·  生存挑战",x,y+101,288,()->minecraft.gui.setScreen(new RunScreen())).active=solo;
-        info=ai?"模型  "+Pilot.brain.model()+"   /   "+URI.create(Pilot.brain.endpoint()).getHost():"模型配置无效，请检查 craftpilot.json";
+        button("自主通关  ·  生存挑战",x,y+101,184,()->minecraft.gui.setScreen(new RunScreen())).active=solo;
+        button("模型设置",x+188,y+101,100,()->minecraft.gui.setScreen(new ModelScreen()));
+        info=ai?"模型  "+Pilot.brain.model()+"   /   "+URI.create(Pilot.brain.endpoint()).getHost():"请打开模型设置，检查地址和密钥";
     }
     private void preset(String s){input.setValue(s);setFocused(input);input.moveCursorToStart(false);}
     @Override public void removed(){if(input!=null)previous=input.getValue();super.removed();}
@@ -56,7 +57,7 @@ final class Panel extends Screen {
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float t){
         super.extractRenderState(g,mx,my,t);
         int x=width/2,y=height/2;
-        g.text(font,"方舟助手  /  0.4",x-144,y-94,0xff82efca);
+        g.text(font,"方舟助手  /  0.5",x-144,y-94,0xff82efca);
         g.text(font,"J 急停  ·  K 面板",x+144-font.width("J 急停  ·  K 面板"),y-94,0xfff6d594);
         g.centeredText(font,font.plainSubstrByWidth(info,288),x,y+54,0xff8ce5ff);
         g.centeredText(font,font.plainSubstrByWidth(Journal.unhealthy()?"记忆写入失败，请检查磁盘":Pilot.status,286),x,y+68,0xffe7edea);

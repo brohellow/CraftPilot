@@ -50,6 +50,9 @@ final class Quarry implements RunStep {
     private final Set<BlockPos> skipped=new HashSet<>(),supports=new HashSet<>();
     private final Set<Navigator.Edge> forbidden=new HashSet<>();
     private final Deque<BlockPos> route=new ArrayDeque<>(),trail=new ArrayDeque<>();
+    private final MineLight lamps=new MineLight();
+    private BlockPos behind;
+    private boolean carriedLight;
     private Navigator nav;
     private Workshop equip;
     private PoolCaster caster;
@@ -59,6 +62,10 @@ final class Quarry implements RunStep {
     private int ticks,digTicks,delay,steps,wait,retry,refresh,failures,placedCount,returnStride=14;
     private boolean returning,closed,toolsExhausted,limited;
     static boolean hasPick(Minecraft m){return tool(m,Blocks.STONE.defaultBlockState())!=null;}
+    private boolean localCoal;
+    static Quarry supplyCoal(){
+        var q=new Quarry("coal",1);q.localCoal=true;return q;
+    }
     static Quarry supply(int count){
         var q=new Quarry("stone_material",count);q.limited=true;return q;
     }
@@ -93,6 +100,7 @@ final class Quarry implements RunStep {
     public String status(){return message;}
     public boolean mining(){return digTicks>0;}
     public void cancel(Minecraft m) {
+        lamps.cancel(m);
         if(nav!=null)nav.cancel(m);
         if(equip!=null)equip.cancel(m);
         if(caster!=null)caster.cancel(m);
@@ -287,7 +295,7 @@ final class Quarry implements RunStep {
             saveTrail();
             return;
         }
-        remember(walking);steps++;
+        behind=trail.peekLast();remember(walking);steps++;
         if(steps%6==1)saveTrail();
         if(walking.equals(route.peekFirst()))route.removeFirst();
         else route.clear();
@@ -429,6 +437,7 @@ final class Quarry implements RunStep {
                 vein=nearest(m,here);
                 if(vein!=null)search=new Search(m,here,vein,0,true);
                 else {
+                    if(localCoal)throw new IllegalStateException("煤矿不可达，改用木炭");
                     if(limited)throw new IllegalStateException("附近没有可安全开采的石料，请靠近石坡后继续");
                     int level=switch(id) {
                         case "diamond","obsidian" -> Math.max(m.level.getMinY()+8,-56);
@@ -550,9 +559,17 @@ final class Quarry implements RunStep {
         if(dig!=null){mine(m);return false;}
         if(nav!=null){navigate(m);return false;}
         if(!p.onGround())return false;
+        if(Pilot.run!=null && !limited && m.level.dimension()==net.minecraft.world.level.Level.OVERWORLD){
+            if(Workshop.usable(m,"torch")>0)carriedLight=true;
+            if(lamps.tick(m,behind)){message=lamps.status();return false;}
+            if(!returning && destination==null && carriedLight && Workshop.usable(m,"torch")==0 && MineLight.dark(m)){
+                message="火把用尽，返回营地补给";return goHome(m);
+            }
+        }
         if(destination!=null && p.blockPosition().distSqr(destination)<=radius*radius){cancel(m);return true;}
         if(destination==null && (returning || Workshop.count(m,id)>=amount))return goHome(m);
         if(p.getInventory().getFreeSlot()<0)throw new IllegalStateException("背包已满，请留出背包空间后继续采矿");
+        if(localCoal && steps>=8)return goHome(m);
         if(limited && steps>=24)throw new IllegalStateException("已达补料采矿范围，请检查矿道后继续");
         if(drop!=null && pickup(m))return false;
         if(recycleGravel(m))return false;

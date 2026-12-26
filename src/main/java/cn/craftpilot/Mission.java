@@ -48,9 +48,9 @@ final class Mission {
     void prepare(Minecraft m,boolean design,boolean ai){
         if(design || Directive.building(goal)){design();return;}
         var exact=Journal.exact(goal);
-        if(exact!=null && Journal.feedback(world,goal).isEmpty()){use(exact.steps());usedMemory=true;detail="复用已验证技能";return;}
+        if(!ai && exact!=null && Journal.feedback(world,goal).isEmpty()){use(exact.steps());usedMemory=true;detail="复用已验证技能";return;}
         var local=Directive.local(goal);
-        if(!local.isEmpty()){use(local);return;}
+        if(!ai && !local.isEmpty()){use(local);return;}
         if(!ai || Pilot.brain==null)throw new IllegalStateException("需要有效的 AI 配置来理解此任务");
         JsonObject state=new JsonObject();
         Sense.enrich(m,state,false);
@@ -99,7 +99,7 @@ final class Mission {
         }else if(request!=null){
             if(request.isDone()){
                 String raw;
-                try{raw=request.join();}catch(Exception ex){throw new IllegalStateException("模型未响应或接口返回错误，请检查 Ollama");}
+                try{raw=request.join();}catch(Exception ex){throw new IllegalStateException(Brain.problem(ex));}
                 request=null;
                 try{
                     if(designing){

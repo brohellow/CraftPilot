@@ -1,0 +1,77 @@
+package cn.craftpilot;
+
+import com.google.gson.Gson;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.*;
+import net.minecraft.client.Minecraft;
+
+/** One append-only file per session. No transport configuration or raw message bodies. */
+final class RunRecorder {
+    private static final Gson JSON=new Gson();
+    private final Path file=Journal.HOME.resolve("records").resolve(System.currentTimeMillis()+"-"+UUID.randomUUID()+".jsonl");
+    private final String model;
+    private final int initialTorches;
+    private final Deque<Map<String,Object>> history=new ArrayDeque<>();
+    private final Map<String,Object> initial;
+    private Map<String,Integer> previousBag=Map.of();
+    private final Map<String,Integer> gained=new TreeMap<>(),spent=new TreeMap<>();
+    int calls;
+    RunRecorder(Minecraft m,Journey j,Brain brain,String test){
+        model=brain==null?"offline":brain.model();
+        initialTorches=j.torchesPlaced;
+        initial=snapshot(m,j);
+        write(m,j,"start",test.isEmpty()?Map.of("mode","survival"):Map.of("mode","test","objective",test));
+    }
+    Map<String,Object> snapshot(Minecraft m,Journey j){
+        var data=new LinkedHashMap<String,Object>();
+        data.put("tick",j.ticks);data.put("placedThisSession",j.torchesPlaced-initialTorches);
+        data.put("dragon",j.dragon);data.put("returned",j.finished);data.put("deaths",j.deaths);
+        if(m.player!=null&&m.level!=null){
+            var p=m.player;
+            data.put("dimension",m.level.dimension().identifier().toString());
+            data.put("health",p.getHealth());data.put("hunger",p.getFoodData().getFoodLevel());
+            data.put("light",MineLight.light(m));data.put("openSky",m.level.canSeeSky(p.blockPosition()));
+            var bag=new TreeMap<String,Integer>();
+            for(int i=0;i<36;i++){
+                var stack=p.getInventory().getItem(i);
+                if(!stack.isEmpty())bag.merge(SurvivalHands.item(stack),stack.getCount(),Integer::sum);
+            }
+            data.put("inventory",bag);data.put("emptyArmorSlots",RunGuide.armorGap(m));
+        }
+        return data;
+    }
+    @SuppressWarnings("unchecked")
+    void write(Minecraft m,Journey j,String type,Object detail){
+        var row=snapshot(m,j);
+        if(row.containsKey("inventory")&&Set.of("start","action","result","failure","interrupted","stop","transition").contains(type)){
+            var bag=(Map<String,Integer>)row.get("inventory");
+            if(!type.equals("start")){
+                var changes=new TreeMap<String,Integer>();
+                var ids=new TreeSet<>(previousBag.keySet());ids.addAll(bag.keySet());
+                for(String id:ids){
+                    int delta=bag.getOrDefault(id,0)-previousBag.getOrDefault(id,0);
+                    if(delta!=0){
+                        changes.put(id,delta);
+                        (delta>0?gained:spent).merge(id,Math.abs(delta),Integer::sum);
+                    }
+                }
+                if(!changes.isEmpty())row.put("inventoryDelta",changes);
+            }
+            previousBag=bag;
+        }
+        row.put("type",type);row.put("detail",detail);row.put("phase",j.phase);
+        row.put("time",Instant.now().toString());row.put("model",model);row.put("request",calls);
+        Journal.append(file,JSON.toJson(row));
+        if(Set.of("torch","result","failure","interrupted","transition").contains(type)){
+            var sample=new LinkedHashMap<String,Object>();
+            for(String k:List.of("type","detail","tick","inventoryDelta","light","openSky","placedThisSession","health","hunger","dimension"))
+                if(row.containsKey(k))sample.put(k,row.get(k));
+            history.addLast(sample);
+            if(history.size()>8)history.removeFirst();
+        }
+    }
+    Object recent(){return history;}
+    Object changes(){return Map.of("increases",gained,"decreases",spent);}
+    Object baseline(){return initial;}
+}

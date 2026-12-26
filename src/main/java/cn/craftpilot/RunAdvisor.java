@@ -1,41 +1,43 @@
 package cn.craftpilot;
 
-import java.net.URI;
 import java.util.*;
 import java.util.concurrent.*;
 import com.google.gson.*;
 import net.minecraft.client.Minecraft;
-import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import static cn.craftpilot.Workshop.count;
 
-/** Local model picks one currently legal objective. The client rechecks the choice before acting. */
+/** Configured model picks one currently legal objective. The client rechecks the choice before acting. */
 final class RunAdvisor implements RunStep {
-    static final String DEFAULT="progress";
     private static final String PROMPT="""
-        你为 Minecraft 单人生存角色安排补给。最终目标是击败末影龙并返回。
-        只输出一个 JSON 对象 {"goal":"选项中的英文代号"}。只能从 choices 里选一个。
-        progress 表示继续正常进度。food 是获取食物，feather 是为弓箭收集羽毛，string 是用线做弓，
-        ender_pearl 是末影珍珠，arrow 是收集箭，wood 是补木材。低饱食度优先食物。
-        兼顾昼夜和可见生物。把握稀有、很快会消失的机会。不要重复最近失败的目标。
-        如果所有机会都不合适，选 progress。不要返回坐标、命令、理由、完成判定或多个目标。
+        你是 Minecraft 生存角色的唯一决策者。每轮仅输出一个 JSON 对象 {"goal":"choices中的一个代号"}。
+        不要代码块、解释、坐标或命令。按 recent 和当前背包判断上个动作的实际结果，动作结束不代表目标达成。
+        常规目标是击败末影龙并经返回门回主世界。若有 test，只完成这个测试，依据本轮初始状态、当前状态、
+        recent 中的实际数据和本轮放置计数判断。证据充分再选 pass 或 fail，无法验证选 inconclusive。
+        遇险先自卫、上岸、进食。避免重复失败，必要时探索或暂停。优先取回中断的熔炼物与返回矿道。
+        制作会自动处理工作台、木板和木棍等配方。先采木、木镐、挖石、石镐、石剑、食物和照明。
+        inventoryChanges 为本轮背包增减，丢失不等于使用。torch 事件中 consumed、beforeLight 和 blockLight 为实际放置证据。
+        备12支火把，低于4支补给。没有煤用熔炉、木板作燃料烧原木。主世界采矿途中暗处自动尝试插火把。
+        铁镐、铁剑、穿铁甲，准备熟食、弓箭和建材。已有传送门可直接利用，否则用钻石镐挖10黑曜石，备打火石。
+        从下界要塞取烈焰棒，回主世界配珍珠做眼，建议备20眼、96箭、水桶再进要塞。清水晶、击龙、返回。
         """;
     private static final Gson JSON=new Gson();
     private final Brain brain;
     private final Journey j;
+    private final Map<String,String> options;
+    private final String test;
     private CompletableFuture<String> answer;
-    private Set<String> options;
-    private int ticks;
-    private String result=DEFAULT, message="核对补给目标";
-    private boolean accepted;
-    RunAdvisor(Brain brain,Journey journey){this.brain=brain;this.j=journey;}
-    static boolean local(Brain b){
-        if(b==null)return false;
-        try{
-            var u=URI.create(b.endpoint());
-            return "http".equals(u.getScheme())&&Set.of("127.0.0.1","localhost","[::1]").contains(u.getHost())
-                &&"/api/chat".equals(u.getPath())&&u.getUserInfo()==null&&u.getQuery()==null&&u.getFragment()==null;
-        }catch(Exception ignored){return false;}
+    private String result;
+    private long sent;
+    RunAdvisor(Brain brain,Journey journey,Map<String,String> options,String test){
+        this.brain=brain;j=journey;this.options=options;this.test=test;
+    }
+    static boolean local(Brain b){return b!=null && b.loopback();}
+    static boolean available(Brain b){return b!=null && b.ready();}
+    static boolean rawFood(Minecraft m){
+        for(String food:List.of("beef","porkchop","chicken","mutton","rabbit","cod","salmon"))
+            if(count(m,food)>0)return true;
+        return false;
     }
     static String parse(String raw,Set<String> allowed){
         try{
@@ -62,52 +64,33 @@ final class RunAdvisor implements RunStep {
         }
         return seen;
     }
-    static Set<String> choices(Minecraft m,Map<String,Integer> seen){
-        var p=m.player;var choices=new LinkedHashSet<String>();choices.add(DEFAULT);
-        if(count(m,"planks")+4*count(m,"log")<12)choices.add("wood");
-        if(seen.containsKey("food") && Combat.foodCount(m)<24)choices.add("food");
-        if(seen.containsKey("feather") && count(m,"feather")*4+count(m,"arrow")<96)choices.add("feather");
-        if(p.getHealth()<16||p.getFoodData().getFoodLevel()<14)return choices;
-        if(seen.containsKey("string")&&count(m,"bow")==0&&count(m,"string")<3)choices.add("string");
-        if(!p.getItemBySlot(EquipmentSlot.CHEST).isEmpty()&&count(m,"iron_sword")+count(m,"diamond_sword")>0){
-            if(seen.containsKey("ender_pearl")&&count(m,"ender_eye")+count(m,"ender_pearl")<20)choices.add("ender_pearl");
-            if(seen.containsKey("arrow")&&count(m,"arrow")<96)choices.add("arrow");
-        }
-        return choices;
-    }
-    public String status(){return message;}
+    public String status(){return brain.model()+" · 第 "+j.recorder.calls+" 次请求";}
     String decision(){return result;}
-    boolean accepted(){return accepted;}
     public void cancel(Minecraft m){if(answer!=null&&!answer.isDone())answer.cancel(true);}
     public boolean tick(Minecraft m){
-        if(!local(brain))return true;
+        if(!available(brain))throw new IllegalStateException("模型不可用，请检查设置");
         if(answer==null){
-            var seen=visible(m);
-            options=choices(m,seen);
-            if(options.size()<2)return true;
-            var p=m.player;
-            var context=new LinkedHashMap<String,Object>();
-            context.put("choices",options);context.put("daylight",m.level.isBrightOutside());
-            context.put("visibleSources",seen);context.put("health",p.getHealth());context.put("hunger",p.getFoodData().getFoodLevel());
-            var bag=new TreeMap<String,Integer>();
-            for(String id:List.of("log","planks","raw_iron","iron_ingot","iron_pickaxe","bow","arrow","feather","string","obsidian","ender_pearl","blaze_rod","ender_eye"))
-                bag.put(id,count(m,id));
-            bag.put("food",Combat.foodCount(m));context.put("inventory",bag);
-            context.put("recent",j.events.reversed().stream().map(Journey.Event::detail)
-                .filter(s->!s.contains("研判")&&!s.contains("思考")).limit(6).toList());
-            message=brain.model()+" 正在选择补给任务";
-            answer=brain.ask(PROMPT,JSON.toJson(context),48).orTimeout(16,TimeUnit.SECONDS);
+            var log=j.recorder;
+            var context=log.snapshot(m,j);
+            var stage=RunGuide.stage(m,j);
+            context.put("stage",stage.title+"。"+stage.tip);context.put("route",RunGuide.route());
+            context.put("daylight",m.level.isBrightOutside());context.put("visibleSources",visible(m));
+            context.put("threat",Combat.threat(m));context.put("food",Combat.foodCount(m));
+            context.put("logs",count(m,"log"));context.put("planks",count(m,"planks"));
+            context.put("stone",count(m,"stone_material"));context.put("furnaceNearby",Smelter.nearby(m));
+            context.put("tableNearby",Workshop.nearTable(m));context.put("recent",log.recent());
+            context.put("choices",options);
+            if(!test.isEmpty()){context.put("test",test);context.put("initial",log.baseline());context.put("inventoryChanges",log.changes());}
+            log.calls++;log.write(m,j,"request",options.keySet());sent=System.nanoTime();
+            answer=brain.ask(PROMPT,JSON.toJson(context),96).orTimeout(45,TimeUnit.SECONDS);
             return false;
         }
-        if(!answer.isDone()&&++ticks<320)return false;
-        String choice=null;
-        if(answer.isDone()&&!answer.isCompletedExceptionally())choice=parse(answer.getNow(null),options);
-        if(choice!=null&&choices(m,visible(m)).contains(choice)){
-            result=choice;accepted=true;j.aiDecisions++;
-            j.event(m,"本地模型 "+brain.model()+" 选择 "+choice);
-        }else{
-            j.aiFallbacks++;j.event(m,"模型未能提供有效选择，按当前物资继续");
-        }
-        return true;
+        if(!answer.isDone())return false;
+        try{result=parse(answer.join(),options.keySet());}
+        catch(RuntimeException ex){throw new IllegalStateException(Brain.problem(ex));}
+        if(result==null)throw new IllegalStateException("模型未返回有效动作");
+        j.aiDecisions++;j.lastAdvice=brain.model()+" → "+result;
+        j.recorder.write(m,j,"decision",Map.of("goal",result,"ms",(System.nanoTime()-sent)/1000000));
+        j.event(m,j.lastAdvice);return true;
     }
 }

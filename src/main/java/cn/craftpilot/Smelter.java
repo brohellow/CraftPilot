@@ -185,6 +185,8 @@ final class Smelter implements RunStep {
         delay=4;
     }
     private Slot fuel(Minecraft m) {
+        // Never burn the charcoal that the current batch is meant to produce.
+        if(input.equals("log"))return find(m,"planks",1);
         var s=find(m,"fuel",1);
         return s!=null?s:find(m,"planks",1);
     }

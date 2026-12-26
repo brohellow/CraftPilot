@@ -189,6 +189,10 @@ final class Workshop implements RunStep {
         if(slot==0 && recipe(target)==null)throw new IllegalStateException("暂不支持这个配方："+target);
         if(count<1 || count>256)throw new IllegalStateException("数量范围为 1 到 256");
     }
+    private boolean plainOnly;
+    static Workshop equipPlain(String item,int slot){
+        Workshop action=equip(item,slot);action.plainOnly=true;return action;
+    }
     static Workshop equip(String item,int slot){
         if(slot<1||slot>9)throw new IllegalStateException("快捷栏编号应在 1 到 9 之间");
         return new Workshop(item,1,slot);
@@ -348,7 +352,7 @@ final class Workshop implements RunStep {
         if(hotbar!=0){
             if(!equipping){
                 message="移动到快捷栏第 "+hotbar+" 格";
-                swap(m,target,hotbar-1,false);equipping=true;delay=4;return false;
+                swap(m,target,hotbar-1,plainOnly);equipping=true;delay=4;return false;
             }
             if(!matches(p.getMainHandItem(),target))throw new IllegalStateException("快捷栏交换未生效");
             return finish(m);

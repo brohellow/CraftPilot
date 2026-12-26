@@ -28,25 +28,80 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps) {
         mineable lists [x,y,z,block]. Each action uses the CURRENT position. If an action failed try another.
         {"op":"done"} on success, {"op":"stop"} if impossible. Avoid hazards, don't loop. No other commands.
         """;
+    static final String ENV="CRAFTPILOT_API_KEY", SESSION="SESSION";
+    static final Brain DEFAULT=new Brain("http://127.0.0.1:11434/api/chat","qwen3:8b",ENV,16);
+    // Never serialize credentials, and never reuse a pasted key with another URL.
+    private static String keyUrl="",sessionKey="";
+    static void useKey(String url,String secret){keyUrl=url;sessionKey=secret;}
+    String session(){return keyUrl.equals(endpoint)?sessionKey:"";}
+    boolean loopback(){
+        try{return Set.of("127.0.0.1","localhost","[::1]").contains(URI.create(endpoint).getHost());}
+        catch(Exception invalid){return false;}
+    }
+    private String key(){
+        if(SESSION.equals(keyEnv))return session();
+        return ENV.equals(keyEnv)&&endpoint.startsWith("https://")?Objects.toString(System.getenv(ENV),"").strip():"";
+    }
+    boolean ready(){return loopback()||!key().isBlank();}
+    static Brain config(String url,String model,String env,int steps){
+        String address=url.strip().replaceFirst("/+$","");
+        URI u=URI.create(address);
+        if(u.getHost()==null||u.getRawUserInfo()!=null||u.getRawQuery()!=null||u.getRawFragment()!=null
+            ||u.getPort()>65535||u.getPort()==0||!u.normalize().equals(u)
+            ||!("https".equals(u.getScheme())||"http".equals(u.getScheme())&&Set.of("127.0.0.1","localhost","[::1]").contains(u.getHost())))
+            throw new IllegalArgumentException("endpoint");
+        if(!address.endsWith("/api/chat")&&!address.endsWith("/chat/completions"))
+            address+=u.getPath().isEmpty()?"/v1/chat/completions":"/chat/completions";
+        if(model==null||model.isBlank()||model.length()>128||model.chars().anyMatch(Character::isISOControl)
+            ||steps<1||steps>40||!Set.of(ENV,SESSION).contains(env))throw new IllegalArgumentException("config");
+        return new Brain(address,model.strip(),env,steps);
+    }
     static Brain load(Path file) throws Exception {
         if(!Files.exists(file)){
             Files.createDirectories(file.getParent());
-            Files.writeString(file,new GsonBuilder().setPrettyPrinting().create().toJson(new Brain(
-                "http://127.0.0.1:11434/api/chat","qwen3:8b","CRAFTPILOT_API_KEY",16)),StandardOpenOption.CREATE_NEW);
+            Files.writeString(file,JSON.toJson(DEFAULT),StandardOpenOption.CREATE_NEW);
         }
         Brain b=JSON.fromJson(Files.readString(file),Brain.class);
-        URI u=URI.create(b.endpoint);
-        if(u.getHost()==null || u.getUserInfo()!=null || u.getQuery()!=null ||
-            !("https".equals(u.getScheme()) || ("http".equals(u.getScheme()) &&
-            Set.of("127.0.0.1","localhost","[::1]").contains(u.getHost()))))throw new IllegalArgumentException("endpoint");
-        if(b.model.isBlank() || b.maxSteps<1 || b.maxSteps>40 || !"CRAFTPILOT_API_KEY".equals(b.keyEnv))throw new IllegalArgumentException("config");
-        return b;
+        return config(b.endpoint,b.model,b.keyEnv,b.maxSteps);
+    }
+    void save(Path file) throws java.io.IOException{
+        Files.createDirectories(file.getParent());
+        Path tmp=Files.createTempFile(file.getParent(),"model-",".tmp");
+        try{
+            Files.writeString(tmp,new GsonBuilder().setPrettyPrinting().create().toJson(this));
+            try{Files.move(tmp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
+            catch(AtomicMoveNotSupportedException e){Files.move(tmp,file,StandardCopyOption.REPLACE_EXISTING);}
+        }finally{Files.deleteIfExists(tmp);}
+    }
+    static String problem(Throwable ex){
+        while(ex instanceof CompletionException||ex instanceof ExecutionException)ex=ex.getCause();
+        if(ex instanceof TimeoutException||ex instanceof HttpTimeoutException)return "模型等待超时";
+        if(ex instanceof javax.net.ssl.SSLException)return "HTTPS 证书或握手失败";
+        if(ex instanceof java.io.IOException)return "无法连接模型，请检查服务与 URL";
+        String code=Objects.toString(ex.getMessage(),"");
+        return switch(code){
+            case "missing" -> "请在模型设置中填写 API Key";
+            case "HTTP 401","HTTP 403" -> "密钥或访问权限无效 · "+code;
+            case "HTTP 404" -> "请检查接口地址和模型名 · 404";
+            case "HTTP 429" -> "调用过快或额度不足 · 429";
+            default -> code.matches("HTTP [0-9]{3}")?"模型服务返回 "+code:"模型返回格式不匹配";
+        };
     }
     CompletableFuture<Action> next(String goal,JsonObject state,List<String> history) {
         String input=JSON.toJson(Map.of("goal",goal,"observation",state,"history",history.subList(Math.max(0,history.size()-6),history.size())));
         return ask(PROMPT,input,96).thenApply(Action::parse);
     }
     CompletableFuture<String> ask(String prompt,String input,int limit){
+        return send(prompt,input,limit,key());
+    }
+    CompletableFuture<String> probe(String draft){
+        return send("Output only this JSON object: {\"goal\":\"progress\"}","Connection test",96,
+            SESSION.equals(keyEnv)?draft:key()).orTimeout(45,TimeUnit.SECONDS);
+    }
+    private CompletableFuture<String> send(String prompt,String input,int limit,String key){
+        if(!loopback() && key.isBlank())return CompletableFuture.failedFuture(new IllegalStateException("missing"));
+        if(!key.isEmpty()&&(!endpoint.startsWith("https://")||!key.matches("[!-~]{1,4096}")))
+            return CompletableFuture.failedFuture(new IllegalArgumentException("missing"));
         boolean ollama=endpoint.endsWith("/api/chat");
         var data=new LinkedHashMap<String,Object>();
         data.put("model",model);
@@ -61,13 +116,13 @@ record Brain(String endpoint,String model, String keyEnv, int maxSteps) {
         String body=JSON.toJson(data);
         var req=HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(limit>96?180:60))
             .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body));
-        String key=System.getenv(keyEnv);
-        if(key!=null && !key.isBlank() && endpoint.startsWith("https://"))req.header("Authorization","Bearer "+key);
+        if(!key.isBlank())req.header("Authorization","Bearer "+key);
         return HTTP.sendAsync(req.build(),HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)).thenApply(r->{
             if(r.statusCode()!=200)throw new IllegalStateException("HTTP "+r.statusCode());
             JsonObject response=JsonParser.parseString(r.body()).getAsJsonObject();
             JsonObject message=(ollama ? response : response.getAsJsonArray("choices").get(0).getAsJsonObject()).getAsJsonObject("message");
             String content=message.get("content").getAsString().strip();
+            if(content.isEmpty()||content.length()>100000)throw new IllegalStateException("format");
             return (content.replaceFirst("^```(?:json)?\\s*","").replaceFirst("\\s*```$",""));
         });
     }

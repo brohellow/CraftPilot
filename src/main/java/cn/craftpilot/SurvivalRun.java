@@ -20,8 +20,11 @@ final class SurvivalRun {
     private final UUID player;
     final Journey j;
     private final Brain advisor;
-    private long reconsider;
-    private String selected;
+    private long coalRetry;
+    private final String test;
+    private String action="";
+    private float actionHealth;
+    private record Option(String description,Runnable run){}
     private RunStep step;
     private GateRoute suspended;
     private String resumePhase;
@@ -48,11 +51,14 @@ final class SurvivalRun {
             throw new IllegalStateException("请使用非极限的生存模式");
         if(m.level.getDifficulty()==Difficulty.PEACEFUL)throw new IllegalStateException("和平难度缺少必要敌对生物");
     }
-    SurvivalRun(Minecraft m,boolean advise){
-        advisor=advise&&RunAdvisor.local(Pilot.brain)?Pilot.brain:null;
+    SurvivalRun(Minecraft m,boolean advise,String test){
+        if(advise&&!RunAdvisor.available(Pilot.brain))throw new IllegalStateException("请先配置模型和密钥");
+        this.test=test.strip();
+        advisor=advise?Pilot.brain:null;
         check(m);server=m.getSingleplayerServer();player=m.player.getUUID();
         j=Journey.load(m);
         if(j.finished)throw new IllegalStateException("这个存档已验证击龙并返回");
+        j.recorder=new RunRecorder(m,j,advisor,this.test);
         proof=advancement();
         j.event(m,j.ticks>0?"从当前装备恢复挑战":"检查世界、角色与原版击龙进度");
     }
@@ -88,10 +94,13 @@ final class SurvivalRun {
         }else release(m);
     }
     void close(Minecraft m,String why){
-        try{release(m);}finally{j.event(m,why);}
+        try{release(m);}finally{
+            j.event(m,why);j.recorder.write(m,j,"stop",why);Journal.flush();
+        }
     }
     private void start(Minecraft m,String phase,RunStep next){
-        step=next;label=phase;
+        step=next;label=phase;actionHealth=m.player.getHealth();
+        if(!(next instanceof RunAdvisor))j.recorder.write(m,j,"action",phase);
         if(phase.equals("定位末地要塞"))j.stronghold=true;
         if(!j.phase.equals(phase)){j.phase=phase;j.event(m,phase);}
         Pilot.notice(m,phase+" · J 急停");
@@ -118,6 +127,7 @@ final class SurvivalRun {
         var p=m.player;
         if(!p.isAlive()||screen instanceof DeathScreen){
             if(!respawning){
+                j.recorder.write(m,j,"interrupted","死亡中断 "+label);
                 suspended=null;release(m);respawning=true;j.deaths++;j.exitStarted=false;j.credits=false;
                 j.death=new Journey.Point(p.blockPosition());j.deathWorld=m.level.dimension().identifier().toString();
                 j.event(m,"已记录死亡地点，等待重生");waiting=0;
@@ -131,7 +141,8 @@ final class SurvivalRun {
         if(respawning){respawning=false;delay=30;leg=0;fortress=false;j.event(m,"已重生，重新检查背包");}
         if(p.isPassenger())return "角色正在乘坐载具，已暂停";
         waiting=0;j.ticks++;
-        if(j.ticks%200==0)j.save();
+        if(j.ticks%200==0){j.save();j.recorder.write(m,j,"snapshot",action);}
+        if(Journal.unhealthy())return "写入记录失败，挑战暂停";
         verify(m);
         if(!j.baseline||proof!=null&&j.ticks<10)return null;
         String dim=m.level.dimension().identifier().toString();
@@ -142,9 +153,11 @@ final class SurvivalRun {
             if(m.level.dimension()==Level.NETHER)j.netherEntry=new Journey.Point(p.blockPosition());
             if(m.level.dimension()==Level.END){j.exitStarted=false;j.credits=false;}
             if(victory(j.dragon,leftEnd&&j.exitStarted&&(j.credits||nearExit),!p.isAlive(),m.level.dimension()==Level.OVERWORLD)){
-                j.finished=true;j.phase="已通关";return "通关已验证 · 击败末影龙并经出口返回主世界";
+                j.finished=true;j.phase="已通关";
+                if(test.isEmpty())return "通关已验证 · 击败末影龙并经出口返回主世界";
             }
             j.event(m,"进入 "+dim);
+            j.recorder.write(m,j,"transition","进入 "+dim);
         }
         if(j.exitStarted&&m.level.dimension()==Level.END && j.ticks%3==0){
             for(var q:BlockPos.withinManhattan(p.blockPosition(),2,2,2))
@@ -154,21 +167,38 @@ final class SurvivalRun {
         try{
             if(!p.onGround()&&step==null&&!p.isInWater())return null;
             boolean crossing=step instanceof WaterCrossing || step instanceof GateRoute gate&&gate.swimming();
-            if(!crossing&&p.isInWater()&&m.level.dimension()==Level.OVERWORLD&&!(step instanceof PoolCaster)){
+            if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Combat||step instanceof EndFight)
+                    &&!crossing&&p.getHealth()<actionHealth&&Combat.threat(m)){
+                release(m);j.recorder.write(m,j,"interrupted",action+" 受到攻击，等待模型重选");return null;
+            }
+            if(advisor==null&&!crossing&&p.isInWater()&&m.level.dimension()==Level.OVERWORLD&&!(step instanceof PoolCaster)){
                 interrupt(m);start(m,"寻找安全上岸点",new WaterCrossing(p.blockPosition()));return null;
             }
-            if(!crossing&&!(step instanceof Combat || step instanceof EndFight) && j.ticks%5==0 && !ownsScreen(m)){
+            if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Combat||step instanceof EndFight)
+                    &&!crossing&&p.getHealth()<actionHealth&&Combat.threat(m)){
+                release(m);j.recorder.write(m,j,"interrupted",action+" 受到攻击，等待模型重选");return null;
+            }
+            if(advisor==null&&!crossing&&!(step instanceof Combat || step instanceof EndFight) && j.ticks%5==0 && !ownsScreen(m)){
                 if(Combat.threat(m)){interrupt(m);start(m,"应对威胁",new Combat("defend",1));}
                 else if((p.getFoodData().getFoodLevel()<=14||p.getHealth()<16)&&Combat.canEat(m)){
                     interrupt(m);start(m,"补充饱食度",new Combat("eat",1));
                 }
             }
-            if(--cleanup<=0 && (step==null||step instanceof Quarry&&!step.mining()) && p.onGround()&&m.gui.screen()==null){
+            if(advisor==null && --cleanup<=0 && (step==null||step instanceof Quarry&&!step.mining()) && p.onGround()&&m.gui.screen()==null){
                 cleanup=20;
                 if(makeSpace(m)){delay=4;return null;}
             }
-            if(step==null){choose(m);return null;}
-            if(j.ticks%20==0)Pilot.notice(m,label+" · "+step.status()+" · J 停止");
+            if(step==null){
+                if(advisor==null){choose(m);return null;}
+                if(j.recorder.calls>=(test.isEmpty()?128:32))return "本轮请求已达上限，暂停 · 未作额外判定";
+                var names=new LinkedHashMap<String,String>();
+                options(m).forEach((key,value)->names.put(key,value.description()));
+                if(!test.isEmpty()&&j.recorder.calls==31)names.keySet().retainAll(Set.of("pass","fail","inconclusive"));
+                start(m,test.isEmpty()?"等待模型决策":"等待模型验收",new RunAdvisor(advisor,j,names,test));
+                return null;
+            }
+            if(j.ticks%20==0)Pilot.notice(m,label+" · "+step.status()+
+                (step instanceof Quarry?" · 光 "+MineLight.light(m)+" / 火把 "+count(m,"torch"):"")+" · J 停止");
             if(!step.tick(m))return null;
             if(step instanceof EndFight&&!j.dragon){
                 if(++quiet>600)return "已发现出口，未获得本次原版击龙进度";
@@ -176,29 +206,44 @@ final class SurvivalRun {
                 return null;
             }
             if(step instanceof RunAdvisor review){
-                selected=review.decision();
-                reconsider=j.ticks+(review.accepted()?600:2400);
-                release(m);return null;
+                action=review.decision();release(m);
+                if(action.equals("pause"))return "模型选择暂停";
+                if(!test.isEmpty()&&Set.of("pass","fail","inconclusive").contains(action)){
+                    String verdict=switch(action){case "pass"->"通过";case "fail"->"未通过";default->"证据不足";};
+                    j.lastAdvice="模型验收 · "+verdict;
+                    j.recorder.write(m,j,"verdict",action);
+                    return j.lastAdvice;
+                }
+                var selected=options(m).get(action);
+                if(selected==null){
+                    j.recorder.write(m,j,"interrupted",action+" 条件已变化，未执行");
+                    delay=10;return null;
+                }
+                label=action;selected.run().run();return null;
             }
             if(label.equals("寻找下界要塞"))fortress=true;
             if(label.equals("回收物资")){j.death=null;leg=0;}
             if(!(step instanceof Navigator)&&!label.equals("应对威胁")&&!label.equals("寻找下界要塞"))failed=0;
             release(m);delay=6;j.event(m,"已执行 "+label);
+            j.recorder.write(m,j,"result",action+" · "+label+" 已结束");
             return null;
         }catch(IllegalStateException ex){
             var old=step;
             String why=ex.getMessage()==null?"执行受阻":ex.getMessage();
             release(m);j.failures++;j.event(m,label+" · "+why);
+            j.recorder.write(m,j,"failure",action+" · "+why);
+            if(old instanceof RunAdvisor){j.lastAdvice=why;return "模型请求暂停 · "+why;}
             if(why.equals(lastFailure))again++;else again=0;
             lastFailure=why;
             if(++failed>36||again>14||why.contains("背包已满")||why.contains("请留出背包空间")||why.contains("鼠标"))
                 return "挑战暂停 · "+why;
+            if(advisor!=null){delay=12;return null;}
             if(label.equals("回收物资")||label.equals("返回死亡地点")){j.death=null;delay=10;return null;}
             if(m.level.dimension()==Level.NETHER){
                 fortress=false;
                 delay=old instanceof Combat?60:18;
             }else if(m.level.dimension()==Level.OVERWORLD && p.onGround()){
-                if(why.contains("原木") && old instanceof Workshop)start(m,"补充木材",new Gather(count(m,"log")+4));
+                if(why.contains("原木") && old instanceof Workshop)start(m,"补充木材",new Gather(count(m,"log")+4,true));
                 else if(old instanceof Navigator || old instanceof Gather || old instanceof Combat ||
                         old instanceof Quarry || old instanceof PoolCaster || old instanceof GateRoute || why.contains("空地")||why.contains("放置")){
                     roam(m,old instanceof Gather);
@@ -208,6 +253,103 @@ final class SurvivalRun {
         }
     }
 
+    // Rebuilt after every answer so an outdated choice cannot start a different operation.
+    private Map<String,Option> options(Minecraft m){
+        var out=new LinkedHashMap<String,Option>();
+        out.put("pause",new Option("暂停",()->{}));
+        if(!test.isEmpty()){
+            out.put("pass",new Option("验收通过",()->{}));
+            out.put("fail",new Option("验收未通过",()->{}));
+            out.put("inconclusive",new Option("证据不足",()->{}));
+        }
+        if(j.finished)return out;
+        var p=m.player;
+        if(Combat.canEat(m))out.put("eat",new Option("进食",()->start(m,"进食",new Combat("eat",1))));
+        if(Combat.threat(m))out.put("defend",new Option("自卫",()->start(m,"应对威胁",new Combat("defend",1))));
+        if(j.death!=null&&j.dimension.equals(j.deathWorld))out.put("recover",new Option("回收掉落",()->recover(m)));
+        if(m.level.dimension()==Level.END){
+            if(!j.dragon)out.put("dragon",new Option("清水晶与击龙",()->start(m,"末地决战",new EndFight())));
+            else out.put("exit",new Option("走返回门",()->{j.exitStarted=true;start(m,"穿过末地返回门",new GateRoute("exit"));}));
+            return out;
+        }
+        int eyes=count(m,"ender_eye"),rods=rodsRequired(eyes,count(m,"blaze_powder"));
+        if(m.level.dimension()==Level.NETHER){
+            out.put("fortress",new Option("寻找下界要塞",()->start(m,"寻找下界要塞",new GateRoute("fortress"))));
+            if(count(m,"blaze_rod")<rods)out.put("blaze_rod",new Option("收集烈焰棒至"+rods,()->hunt(m,"blaze_rod",rods)));
+            out.put("home",new Option("返回主世界",()->start(m,"返回主世界",new GateRoute("home",j.netherEntry==null?null:j.netherEntry.pos()))));
+            return out;
+        }
+        if(m.level.dimension()!=Level.OVERWORLD)return out;
+        if(p.isInWater())out.put("shore",new Option("上岸",()->start(m,"寻找安全上岸点",new WaterCrossing(p.blockPosition()))));
+        var back=Quarry.pendingReturn(m);
+        if(back!=null)out.put("return",new Option("沿矿道返回",()->start(m,"沿矿道返回",back)));
+        var pending=Smelter.pendingRecovery(m);
+        if(pending!=null)out.put("retrieve",new Option("取回中断的熔炼",()->start(m,"取回熔炼物资",pending)));
+        out.put("explore",new Option("探索新资源点",()->roam(m,false)));
+        out.put("wood",new Option("再采6原木",()->start(m,"采集原木",new Gather(count(m,"log")+6,true))));
+        int logs=Workshop.usable(m,"log"),boards=Workshop.usable(m,"planks"),stone=count(m,"stone_material");
+        int fuel=Workshop.usable(m,"fuel"),torches=Workshop.usable(m,"torch"),iron=count(m,"iron_ingot");
+        boolean furnace=Smelter.nearby(m)||count(m,"furnace")>0;
+        if(logs>0)out.put("planks",new Option("转1原木为木板",()->craft(m,"planks",count(m,"planks")+4)));
+        if(!furnace&&stone>=8)out.put("furnace",new Option("制作熔炉",()->craft(m,"furnace",1)));
+        if(furnace&&logs>0&&boards>0){
+            int batch=Math.min(4,Math.min(logs,boards));
+            out.put("charcoal",new Option("木板烧"+batch+"原木",()->start(m,"烧制木炭",new Smelter("log","charcoal",count(m,"charcoal")+batch))));
+        }
+        if(fuel>0&&(boards+logs*4>=2||count(m,"stick")>0)){
+            int batch=Math.min(fuel,Math.max(1,(12-torches+3)/4));
+            out.put("torch",new Option("合成"+batch*4+"火把",()->craft(m,"torch",count(m,"torch")+batch*4)));
+        }
+        if(torches>0&&MineLight.dark(m))out.put("place_torch",new Option("在暗处放火把",()->start(m,"照亮当前位置",new RunStep(){
+            final MineLight lamp=new MineLight();final int before=j.torchesPlaced;
+            public String status(){return lamp.status();}
+            public void cancel(Minecraft client){lamp.cancel(client);}
+            public boolean tick(Minecraft client){
+                if(j.torchesPlaced>before)return true;
+                if(!lamp.tick(client,null))throw new IllegalStateException("未确认火把放置");
+                return false;
+            }
+        })));
+        if(RunAdvisor.rawFood(m)&&furnace)out.put("cook",new Option("烤熟食物",()->meal(m,0)));
+        if(count(m,"raw_iron")>0&&furnace)out.put("smelt",new Option("熔铁至多8块",()->cook(m,"raw_iron","iron_ingot",iron+Math.min(8,count(m,"raw_iron")))));
+        if(!Quarry.hasPick(m)&&logs*4+boards>=3)out.put("wooden_pickaxe",new Option("做木镐",()->craft(m,"wooden_pickaxe",1)));
+        if(Quarry.hasPick(m)&&back==null){
+            var ores=new LinkedHashMap<String,Integer>();
+            ores.put("stone_material",stone<12?12:Math.min(128,stone+24));ores.put("coal",count(m,"coal")+3);
+            ores.put("flint",count(m,"flint")+4);
+            if(!missing(m,"stone_pickaxe","iron_pickaxe","diamond_pickaxe","netherite_pickaxe"))ores.put("raw_iron",count(m,"raw_iron")+8);
+            if(!missing(m,"iron_pickaxe","diamond_pickaxe","netherite_pickaxe"))ores.put("diamond",3);
+            if(!missing(m,"diamond_pickaxe","netherite_pickaxe"))ores.put("obsidian",10);
+            ores.forEach((id,n)->{if(n>count(m,id)&&n<=256)out.put("mine_"+id,new Option("挖至"+n,()->mine(m,id,n)));});
+        }
+        var craftable=new LinkedHashSet<String>();
+        if(stone>=3&&count(m,"stone_pickaxe")<3)craftable.add("stone_pickaxe");
+        if(stone>=2)craftable.add("stone_sword");
+        if(iron>=3){craftable.add("iron_pickaxe");if(count(m,"water_bucket")==0)craftable.add("bucket");}
+        if(iron>=2)craftable.add("iron_sword");
+        if(iron>=1&&count(m,"flint")>0)craftable.add("flint_and_steel");
+        if(count(m,"diamond")>=3)craftable.add("diamond_pickaxe");
+        if(count(m,"string")>=3)craftable.add("bow");
+        for(var a:SUIT)if(p.getItemBySlot(a.slot).isEmpty()){
+            if(count(m,a.id)>0)out.put("wear_"+a.id,new Option("穿戴",()->start(m,"穿戴 "+a.id,new Wear(a))));
+            else if(iron>=a.iron)craftable.add(a.id);
+        }
+        for(var id:craftable)if(count(m,id)==0||id.equals("stone_pickaxe"))
+            out.put(id,new Option("制作一件",()->craft(m,id,count(m,id)+1)));
+        int arrows=Math.min(8,Math.min(count(m,"flint"),count(m,"feather")));
+        if(arrows>0)out.put("arrows",new Option("制箭",()->craft(m,"arrow",count(m,"arrow")+4*arrows)));
+        for(var id:List.of("food","feather","string","arrow","ender_pearl")){
+            int n=switch(id){case "food"->Combat.foodCount(m)+4;case "string"->3;default->count(m,id)+3;};
+            if(n>count(m,id))out.put(id,new Option("狩猎收集至"+n,()->hunt(m,id,n)));
+        }
+        if(count(m,"bucket")>0)out.put("water",new Option("取水",()->start(m,"准备落地用水",new PoolCaster())));
+        if(GateRoute.nearNetherGate(m)!=null||count(m,"obsidian")>=10&&count(m,"flint_and_steel")>0)
+            out.put("nether",new Option("进入下界",()->{j.portal=new Journey.Point(p.blockPosition());start(m,"进入下界",new GateRoute("nether"));}));
+        int batch=Math.min(count(m,"ender_pearl"),count(m,"blaze_powder")+2*count(m,"blaze_rod"));
+        if(batch>0)out.put("eyes",new Option("制作末影之眼",()->craft(m,"ender_eye",eyes+batch)));
+        if(eyes>0||GateRoute.nearExit(m)!=null)out.put("stronghold",new Option("追踪要塞并入末地",()->start(m,"定位末地要塞",new GateRoute("stronghold"))));
+        return out;
+    }
     private void roam(Minecraft m,boolean tree){
         var here=m.player.blockPosition();
         double angle=(j.heading++*2.3999632297)%6.2831853;
@@ -241,7 +383,7 @@ final class SurvivalRun {
                 if(cost<nearest){nearest=cost;best=q.immutable();}
             }
             if(best!=null){start(m,"挖通地面出口",new Quarry(best,1));return;}
-            throw new IllegalStateException("周围没有可步行探索的陆地 · "+lastFailure);
+            throw new IllegalStateException("周围没有可步行探索的陆地");
         }
         recent.addLast(here);if(recent.size()>12)recent.removeFirst();
         start(m,tree?"探索林地":"寻找新的资源点",new Navigator(best,1.5));
@@ -288,6 +430,42 @@ final class SurvivalRun {
         }
         start(m,"熔炼 "+result,new Smelter(raw,result,amount));
     }
+    private void lighting(Minecraft m){
+        int torches=Workshop.usable(m,"torch"),fuel=Workshop.usable(m,"fuel");
+        int logs=Workshop.usable(m,"log"),boards=Workshop.usable(m,"planks");
+        if(fuel>0){
+            int batches=Math.min(fuel,(RunGuide.STOCK-torches+3)/4);
+            if(Workshop.usable(m,"stick")<batches && boards+logs*4<2){
+                start(m,"为火把采木",new Gather(count(m,"log")+2,true));return;
+            }
+            craft(m,"torch",count(m,"torch")+batches*4);return;
+        }
+        // Only pursue nearby exposed coal. A failed attempt falls back to charcoal.
+        if(j.ticks>=coalRetry){
+            coalRetry=j.ticks+2400;
+            for(var q:BlockPos.withinManhattan(m.player.blockPosition(),4,3,4)){
+                var state=m.level.getBlockState(q);
+                if((state.is(Blocks.COAL_ORE)||state.is(Blocks.DEEPSLATE_COAL_ORE))
+                    && SurvivalHands.trace(m,q,false)!=null && !q.equals(m.player.blockPosition().below())){
+                    start(m,"采集就近的煤矿",Quarry.supplyCoal());return;
+                }
+            }
+        }
+        if(!Smelter.nearby(m)&&count(m,"furnace")==0){
+            if(count(m,"stone_material")<8)mine(m,"stone_material",8);
+            else if(!Workshop.nearTable(m)&&count(m,"crafting_table")==0&&boards+logs*4<4)
+                start(m,"采木制作工作台",new Gather(count(m,"log")+2,true));
+            else craft(m,"furnace",1);
+            return;
+        }
+        int batch=RunGuide.charcoalBatch(torches);
+        // Reserve actual logs before converting other wood into fuel and sticks.
+        int needBoards=batch+(Workshop.usable(m,"stick")>=batch-1?0:2);
+        int required=batch+(Math.max(0,needBoards-boards)+3)/4;
+        if(logs<required){start(m,"准备烧炭原木",new Gather(count(m,"log")+required-logs,true));return;}
+        if(boards<needBoards){craft(m,"planks",count(m,"planks")+needBoards-boards);return;}
+        start(m,"木板作燃料烧制木炭",new Smelter("log","charcoal",count(m,"charcoal")+batch));
+    }
     private boolean meal(Minecraft m,int stock){
         for(String id:List.of("beef","mutton","porkchop","chicken","rabbit","cod","salmon")){
             if(count(m,id)>0){
@@ -298,15 +476,20 @@ final class SurvivalRun {
         hunt(m,"food",stock);return true;
     }
     private void choose(Minecraft m){
-        var p=m.player;
-        if(j.death!=null && j.dimension.equals(j.deathWorld) && leg++<10){
+        if(j.death!=null && j.dimension.equals(j.deathWorld) && leg++<10){recover(m);return;}
+        chooseProgress(m);
+    }
+    private void recover(Minecraft m){
+            var p=m.player;
             var dest=j.death.pos();double d=Math.sqrt(p.blockPosition().distSqr(dest));
             if(d>70){
                 var direction=dest.subtract(p.blockPosition());
                 start(m,"返回死亡地点",new Navigator(p.blockPosition().offset((int)(direction.getX()*48/d),0,(int)(direction.getZ()*48/d)),6));return;
             }
-            start(m,"回收物资",new Recover(dest));return;
-        }
+            start(m,"回收物资",new Recover(dest));
+    }
+    private void chooseProgress(Minecraft m){
+        var p=m.player;
         if(suspended!=null){var gate=suspended;suspended=null;start(m,resumePhase,gate);return;}
         if(m.level.dimension()==Level.END){
             if(j.dragon&&GateRoute.nearExit(m)!=null){
@@ -336,7 +519,7 @@ final class SurvivalRun {
         boolean noStone=weak&&count(m,"stone_pickaxe")==0;
         int logs=count(m,"log"),boards=count(m,"planks");
         if(noStone&&count(m,"wooden_pickaxe")==0&&count(m,"stone_material")<3){
-            if(logs*4+boards<9&&!Workshop.nearTable(m)){start(m,"空手采木",new Gather(3));return;}
+            if(logs*4+boards<9&&!Workshop.nearTable(m)){start(m,"空手采木",new Gather(3,true));return;}
             craft(m,"wooden_pickaxe",1);return;
         }
         if(noStone){
@@ -348,22 +531,10 @@ final class SurvivalRun {
             if(count(m,"stone_material")<2)mine(m,"stone_material",2);else craft(m,"stone_sword",1);
             return;
         }
-        if(advisor!=null&&j.ticks>=reconsider&&p.onGround()&&!Combat.threat(m)&&p.getHealth()>=12){
-            if(RunAdvisor.choices(m,RunAdvisor.visible(m)).size()>1){
-                start(m,"研判补给",new RunAdvisor(advisor,j));return;
-            }
-            reconsider=j.ticks+200;
-        }
-        if(selected!=null){
-            String next=selected;selected=null;
-            if(!next.equals(RunAdvisor.DEFAULT)&&RunAdvisor.choices(m,RunAdvisor.visible(m)).contains(next)){
-                if(next.equals("wood"))start(m,"储备木材",new Gather(5));
-                else hunt(m,next,1+(next.equals("food")?Combat.foodCount(m):count(m,next)));
-                return;
-            }
-        }
-        if(logs*4+boards<12){start(m,"储备木材",new Gather(5));return;}
         if(p.getFoodData().getFoodLevel()<=13&&Combat.foodCount(m)==0){hunt(m,"food",3);return;}
+        if(Workshop.usable(m,"torch")<RunGuide.LOW){lighting(m);return;}
+        if(logs*4+boards<12){start(m,"储备木材",new Gather(5,true));return;}
+        if(Smelter.nearby(m) && RunAdvisor.rawFood(m) && meal(m,0))return;
         if(weak&&count(m,"stone_pickaxe")<2){
             if(count(m,"stone_material")<3)mine(m,"stone_material",3);
             else craft(m,"stone_pickaxe",2);
@@ -379,7 +550,9 @@ final class SurvivalRun {
             iron+=a.iron;
         }
         if(iron>count(m,"iron_ingot")){
-            int goal=weak?3:iron;
+            // Put the first batches to use before committing to a long mining trip.
+            int goal=weak?3:sword?2:iron;
+            if(!weak&&!sword)for(var a:SUIT)if(p.getItemBySlot(a.slot).isEmpty()){goal=a.iron;break;}
             if(count(m,"iron_ingot")<goal){
                 int raw=goal-count(m,"iron_ingot");
                 if(count(m,"raw_iron")<raw)mine(m,"raw_iron",raw);

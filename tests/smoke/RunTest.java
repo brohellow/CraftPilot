@@ -33,6 +33,7 @@ final class RunTest {
             }
             if(m.player==null||m.level==null||m.gameMode==null||m.getSingleplayerServer()==null)return;
             if(mode.equals("smart")||mode.equals("local")){SmartScenario.advance(m);return;}
+            if(mode.equals("lighting")){LightScenario.advance(m);return;}
             if(mode.equals("pool")){PoolScenario.advance(m);return;}
             if(mode.equals("water")){WaterScenario.advance(m);return;}
             if(mode.equals("eye")){EyeScenario.advance(m);return;}

@@ -15,6 +15,9 @@ final class Journey {
         BlockPos pos(){return new BlockPos(x,y,z);}
     }
     record Event(long tick,String dimension,Point where,String detail){}
+    transient RunRecorder recorder;
+    int torchesPlaced;
+    String lastAdvice="";
     int version=1,deaths,heading,failures,aiDecisions,aiFallbacks;
     long ticks;
     boolean stronghold,baseline,dragon,exitStarted,credits,finished,emptyStart;
@@ -45,6 +48,7 @@ final class Journey {
     }
     void event(Minecraft m,String note){
         last=note;
+        if(recorder!=null)recorder.write(m,this,"event",note);
         var pos=m.player==null?null:new Point(m.player.blockPosition());
         events.add(new Event(ticks,dimension,pos,note));
         while(events.size()>100)events.removeFirst();

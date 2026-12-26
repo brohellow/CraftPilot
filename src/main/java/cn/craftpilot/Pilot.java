@@ -113,9 +113,10 @@ public final class Pilot {
         if(m.player!=null)m.player.sendOverlayMessage(Component.literal("方舟  ·  "+s));
     }
     static void survive(Minecraft m){survive(m,false);}
-    static void survive(Minecraft m,boolean advise){
+    static void survive(Minecraft m,boolean advise){survive(m,advise,"");}
+    static void survive(Minecraft m,boolean advise,String test){
         stop(m,"切换任务");
-        try{run=new SurvivalRun(m,advise);notice(m,"生存挑战已启动 · J 急停");}
+        try{run=new SurvivalRun(m,advise,test);notice(m,"生存挑战已启动 · J 急停");}
         catch(IllegalStateException ex){notice(m,ex.getMessage());}
     }
     static void stop(Minecraft m,String s){
@@ -342,8 +343,7 @@ public final class Pilot {
                 if(repeated>3){stop(m,"模型重复动作，已停止");return;}
                 notice(m,"AI  ·  "+a.op());begin(m,a);
             }catch(CompletionException ex){
-                String msg=ex.getCause().getMessage();
-                stop(m,msg!=null && msg.matches("HTTP [0-9]+")?"模型接口返回 "+msg:"模型连接或指令无效，请检查配置");
+                stop(m,Brain.problem(ex));
             }
         }
         void place(Minecraft m){

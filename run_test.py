@@ -4,7 +4,7 @@ import time,uuid
 assets=pathlib.Path(sys.argv[1]).resolve(strict=True)
 mode=sys.argv[2] if len(sys.argv)>2 else 'wild'
 limit=int(sys.argv[3]) if len(sys.argv)>3 else 7200
-assert mode in ('natural','smart','local','wild','workshop','portal','resume','end','frames','recovery','return','water','eye','pool','advisor')
+assert mode in ('lighting','natural','smart','local','wild','workshop','portal','resume','end','frames','recovery','return','water','eye','pool','advisor')
 if mode=='resume':
  work=pathlib.Path(sys.argv[4]).resolve(strict=True)
  assert work.parent==cache and work.name.startswith('pilot-sandbox-run-') and (work/'player-id').exists()
@@ -13,9 +13,9 @@ else:
  work.mkdir()
  (work/'mods').mkdir()
  (work/'player-id').write_text(uuid.uuid4().hex)
-mod=dest/'CraftPilot-0.4.0+26.2.jar'
+mod=dest/'CraftPilot-0.5.0+26.2.jar'
 shutil.copyfile(mod,work/'mods'/mod.name)
-if mode in ('smart','natural'):
+if mode in ('smart','natural','lighting'):
  from deps import smart_loader
  smart_loader()
  shutil.copy2(cheesecake(),work/'mods')
@@ -34,4 +34,4 @@ print('Exit',status)
 lines=[l for l in logfile.read_text('utf8',errors='replace').splitlines() if 'RUNTEST' in l]
 print('\n'.join(lines[-10:]))
 assert status==0 and lines and 'FAILED' not in lines[-1]
-if mode in ('natural','smart','local','portal','workshop','frames','recovery','return','water','eye','pool','advisor'):assert 'PASS '+mode in lines[-1]
+if mode in ('lighting','natural','smart','local','portal','workshop','frames','recovery','return','water','eye','pool','advisor'):assert 'PASS '+mode in lines[-1]
