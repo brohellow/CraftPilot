@@ -1,8 +1,8 @@
 # 方舟助手 · CraftPilot
 
-Minecraft 26.2 单人游戏助手。当前版本 **0.7.5**。
+Minecraft 26.2 单人游戏助手。当前版本 **0.7.6**。
 
-[下载独立模组](snapshots/builds/v0.7.5/CraftPilot-0.7.5+26.2.jar) · [版本记录](https://github.com/brohellow/CraftPilot/tags) · [配套模型 开心 Kaixin](https://github.com/brohellow/Kaixin)
+[下载独立模组](snapshots/builds/v0.7.6/CraftPilot-0.7.6+26.2.jar) · [版本记录](https://github.com/brohellow/CraftPilot/tags) · [配套模型 开心 Kaixin](https://github.com/brohellow/Kaixin)
 
 ## 快速开始
 
