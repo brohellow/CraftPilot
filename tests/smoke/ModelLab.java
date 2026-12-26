@@ -10,6 +10,7 @@ import net.minecraft.world.phys.Vec3;
 /** Creates fixtures only in a fresh sandbox. No scripted player action, assertion, verdict or fallback. */
 final class ModelLab {
     private static final boolean probe=Boolean.getBoolean("pilot.trainingProbe");
+    private static final int variant=probe?Integer.getInteger("pilot.trainingVariant",0):0;
     static int age,phase,wait;
     private static int observedRequest;
     private static void observeDrops(Minecraft m){
@@ -117,24 +118,24 @@ final class ModelLab {
                     var probe=new ItemEntity(level,hopper.getX()+.5,hopper.getY()+1.1,hopper.getZ()+.5,new ItemStack(Items.COBBLESTONE,3));
                     probe.setDeltaMovement(Vec3.ZERO);level.addFreshEntity(probe);
                 }else if(mode.equals("lab-axe")){
-                    var root=probe?base.south(5):base.east(4);
+                    var root=probe?base.south(5+variant%3).east(variant%2):base.east(4);
                     level.setBlockAndUpdate(root.below(),Blocks.DIRT.defaultBlockState());
                     for(int y=0;y<4;y++)level.setBlockAndUpdate(root.above(y),(probe?Blocks.BIRCH_LOG:Blocks.OAK_LOG).defaultBlockState());
                     for(int x=-1;x<=1;x++)for(int z=-1;z<=1;z++)
                         level.setBlockAndUpdate(root.offset(x,4,z),(probe?Blocks.BIRCH_LEAVES:Blocks.OAK_LEAVES).defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.DISTANCE,1));
-                    for(var stack:List.of(new ItemStack(Items.STONE_PICKAXE),new ItemStack(probe?Items.BIRCH_PLANKS:Items.OAK_PLANKS,probe?9:6),new ItemStack(Items.COBBLESTONE,probe?5:3)))
+                    for(var stack:List.of(new ItemStack(Items.STONE_PICKAXE),new ItemStack(probe?Items.BIRCH_PLANKS:Items.OAK_PLANKS,probe?9+variant:6),new ItemStack(Items.COBBLESTONE,probe?5+variant:3)))
                         user.getInventory().add(stack);
                 }else if(mode.equals("lab-light")){
                     for(int x=-16;x<=16;x++)for(int z=-16;z<=16;z++)level.setBlockAndUpdate(base.offset(x,4,z),Blocks.STONE.defaultBlockState());
                     for(int i=0;i<5;i++)level.setBlockAndUpdate(base.east(3+i),Blocks.IRON_ORE.defaultBlockState());
                     for(int z:new int[]{-6,-2,2,6}){
-                        var root=base.offset(-5,0,z);
+                        var root=base.offset(-5-variant%2,0,z);
                         level.setBlockAndUpdate(root.below(),Blocks.DIRT.defaultBlockState());
                         for(int h=0;h<3;h++)level.setBlockAndUpdate(root.above(h),(probe?Blocks.BIRCH_LOG:Blocks.OAK_LOG).defaultBlockState());
                         for(int a=-1;a<=1;a++)for(int b=-1;b<=1;b++)
                             level.setBlockAndUpdate(root.offset(a,3,b),(probe?Blocks.BIRCH_LEAVES:Blocks.OAK_LEAVES).defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.DISTANCE,1));
                     }
-                    for(var stack:List.of(new ItemStack(Items.STONE_PICKAXE),new ItemStack(Items.STONE_SWORD),new ItemStack(Items.COBBLESTONE,probe?11:8)))
+                    for(var stack:List.of(new ItemStack(Items.STONE_PICKAXE),new ItemStack(Items.STONE_SWORD),new ItemStack(Items.COBBLESTONE,probe?11+variant:8)))
                         user.getInventory().add(stack);
                 }else{
                     for(int y=0;y<4;y++)level.setBlockAndUpdate(base.offset(5,y,0),Blocks.OAK_LOG.defaultBlockState());
@@ -142,8 +143,8 @@ final class ModelLab {
                     level.setBlockAndUpdate(base.offset(-6,0,0),Blocks.STONE.defaultBlockState());
                     level.setBlockAndUpdate(base.offset(0,0,-6),Blocks.OAK_LEAVES.defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT,true));
                     int index=0;
-                    for(var q:List.of(base.south(5),base.east(4),base.west(5).above(),base.north(6).above())){
-                        var e=new ItemEntity(level,q.getX()+.5,q.getY()+.1,q.getZ()+.5,new ItemStack((probe?List.of(Items.SPRUCE_LOG,Items.OAK_LOG,Items.JUNGLE_LOG,Items.BIRCH_LOG):List.of(Items.OAK_LOG,Items.BIRCH_LOG,Items.SPRUCE_LOG,Items.JUNGLE_LOG)).get(index++)));
+                    for(var q:List.of(base.south(5+variant%3),base.east(4-variant%2),base.west(5).above(),base.north(6).above())){
+                        var e=new ItemEntity(level,q.getX()+.5,q.getY()+.1,q.getZ()+.5,new ItemStack((probe?List.of(Items.SPRUCE_LOG,Items.OAK_LOG,Items.JUNGLE_LOG,Items.BIRCH_LOG):List.of(Items.OAK_LOG,Items.BIRCH_LOG,Items.SPRUCE_LOG,Items.JUNGLE_LOG)).get((index++ + variant)%4)));
                         e.setDeltaMovement(Vec3.ZERO);level.addFreshEntity(e);
                     }
                 }

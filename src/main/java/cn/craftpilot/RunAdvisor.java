@@ -167,8 +167,9 @@ final class RunAdvisor implements RunStep {
                     if(test.startsWith("A09 ")){
                         context.clear();context.put("test",test);context.put("initial",log.baseline());
                         context.put("actions",log.lightEvidence());context.put("finalInventory",log.snapshot(m,j).get("inventory"));context.put("choices",options);
-                        context.put("pickupEvents",log.got);
-                        guidance="坐标pos按x,y,z排列，remaining是该树剩余方块，tool是破坏时手持物，背包里的物品未必手持。核对初始背包、造斧、每块原木的工具和坐标、最终入包。按test选择pass、fail或inconclusive。只返回goal JSON。";
+                        context.put("trackedPickupEvents",log.got);
+                        context.put("finalLogCount",count(m,"log"));
+                        guidance="坐标pos按x,y,z排列，remaining是该树剩余方块，tool是破坏时手持物，背包里的物品未必手持。trackedPickupEvents只计追踪器捕获的事件，可能漏记自动拾取。以初始与最终背包的原木数量差核对入包，另核对造斧、每块原木的工具和坐标。按test选择pass、fail或inconclusive。只返回goal JSON。";
                     }
                     if(test.equals(Reports.LIGHT)){
                         context.clear();context.put("test",test);context.put("initial",log.baseline());

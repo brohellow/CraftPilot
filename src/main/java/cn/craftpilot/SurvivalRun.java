@@ -428,8 +428,9 @@ final class SurvivalRun {
             int batch=smeltable;
             out.put("charcoal",new Option("木板烧"+batch+"原木",()->start(m,"烧制木炭",new Smelter("log","charcoal",count(m,"charcoal")+batch))));
         }
-        if(fuel>0&&(boards+logs*4>=2||count(m,"stick")>0)){
-            int batch=Math.min(fuel,Math.max(1,(12-torches+3)/4));
+        int availableSticks=Workshop.usable(m,"stick")+4*((boards+logs*4)/2);
+        if(fuel>0&&availableSticks>0){
+            int batch=Math.min(Math.min(fuel,availableSticks),Math.max(1,(RunGuide.STOCK-torches+3)/4));
             out.put("torch",new Option("合成"+batch*4+"火把",()->craft(m,"torch",count(m,"torch")+batch*4)));
         }
         if(torches>0&&MineLight.dark(m))out.put("place_torch",new Option("在暗处放火把",()->start(m,"照亮当前位置",new RunStep(){

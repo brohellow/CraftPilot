@@ -12,7 +12,10 @@ cli.add_argument("--baseline",action="store_true",help="使用本地归档的 0.
 cli.add_argument("--qwen",action="store_true",help="仅使用本机 Ollama qwen3:8b")
 cli.add_argument("--stored",action="store_true",help="只读取该地址及模型对应的 Windows 本机保管凭据")
 cli.add_argument("--training-probe",action="store_true",help="仅本机 Qwen，在变体世界旁路采样，不回写正式实例")
+cli.add_argument("--variant",type=int,choices=range(0,9),default=0)
 args=cli.parse_args()
+if args.variant and not args.training_probe:raise SystemExit("variant requires --training-probe")
+variant=args.variant
 if args.training_probe and (not args.qwen or args.baseline or args.scene not in ("1","2","6")):raise SystemExit("需要本机 Qwen 与指定基础场景")
 if args.qwen:
  conf=dict(endpoint="http://127.0.0.1:11434/api/chat",model="qwen3:8b",keyEnv="CRAFTPILOT_API_KEY",maxSteps=16,compatible=False)
@@ -28,7 +31,7 @@ mode={"1":"lab-forest","2":"lab-light","3":"lab-fault","4":"lab-xp","5":"lab-fur
 work=cache/("pilot-sandbox-"+mode+"-"+str(time.time_ns()))
 work.mkdir();(work/"mods").mkdir();(work/"config").mkdir()
 if not args.training_probe:prepare(True);smart_loader()
-mod=dest/"CraftPilot-0.7.5+26.2.jar"
+mod=dest/"CraftPilot-0.7.6+26.2.jar"
 lab_src=pathlib.Path("tests/smoke")
 if args.baseline:
  if choice in ("4","5","6"):raise SystemExit("历史版本没有该场景")
@@ -68,7 +71,8 @@ probe=args.training_probe
 args=[jdk/"java","-Xmx2400m","--enable-native-access=ALL-UNNAMED","-Dpilot.sandbox=true","-Dpilot.run="+mode,"-cp",cp,"net.fabricmc.loader.impl.launch.knot.KnotClient","--gameDir",str(work),"--version","26.2","--assetsDir",str(assets),"--assetIndex","32","--accessToken","0","--username","PilotTest","--uuid",uuid.uuid4().hex,"--userType","legacy","--width","960","--height","540"]
 if probe:
  args.insert(1,"-Dpilot.trainingProbe=true")
- (work/"holdout.json").write_text(json.dumps(dict(version=1,scene=choice,model="qwen3:8b")),encoding="utf8")
+ args.insert(1,"-Dpilot.trainingVariant="+str(variant))
+ (work/"holdout.json").write_text(json.dumps(dict(version=1,variant=variant,scene=choice,model="qwen3:8b")),encoding="utf8")
 print("独立记录目录",work/"CraftPilotMemory"/"records")
 with (work/"client.log").open("wb") as out:
  subprocess.run(args,cwd=work,env=env,stdout=out,stderr=subprocess.STDOUT,timeout=360 if probe else None,check=True)
