@@ -1,8 +1,12 @@
 # 方舟助手 · CraftPilot
 
-Minecraft 26.2 单人游戏助手。当前版本 **0.7.6**。
+Minecraft 26.2 单人游戏助手。当前版本 **0.7.7**。
 
-[下载独立模组](snapshots/builds/v0.7.6/CraftPilot-0.7.6+26.2.jar) · [版本记录](https://github.com/brohellow/CraftPilot/tags) · [配套模型 开心 Kaixin](https://github.com/brohellow/Kaixin)
+[下载独立模组](snapshots/builds/v0.7.7/CraftPilot-0.7.7+26.2.jar) · [版本记录](https://github.com/brohellow/CraftPilot/tags) · [配套模型 开心 Kaixin](https://github.com/brohellow/Kaixin)
+
+## 0.7.7 更新
+
+新增隔离普通生存的轨迹核验、隐藏测试鼠标隔离、独立本地验收和可选的地形评分试验。测试插件与模型权重不随正式 JAR 安装。正式游戏保留现有模型选择和急停方式。配套模型见[开心自然生存实验版](https://github.com/brohellow/Kaixin/tree/natural-field-20261227/models/natural-field-20261227)。
 
 ## 快速开始
 

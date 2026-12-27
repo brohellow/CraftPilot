@@ -1,0 +1,9 @@
+{
+  "type": "build",
+  "version": "0.7.7",
+  "archivedUTC": "2026-12-27T09:18:12.520771+00:00",
+  "tag": "v0.7.7",
+  "sha256": {
+    "CraftPilot-0.7.7+26.2.jar": "8a90bfe9325f2f79477644f5ab238657d760c0aea54eedc72d107d8545940ad0"
+  }
+}

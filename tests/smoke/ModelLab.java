@@ -11,6 +11,12 @@ import net.minecraft.world.phys.Vec3;
 final class ModelLab {
     private static final boolean probe=Boolean.getBoolean("pilot.trainingProbe");
     private static final int variant=probe?Integer.getInteger("pilot.trainingVariant",0):0;
+    private static final boolean emptyStart=probe&&Boolean.getBoolean("pilot.emptyStart");
+    private static final boolean stoneStart=emptyStart&&Boolean.getBoolean("pilot.stoneStart");
+    private static final boolean naturalWorld=stoneStart&&System.getProperty("pilot.naturalSeed")!=null;
+    private static final boolean progression=naturalWorld&&"progression-v1".equals(System.getProperty("pilot.naturalPolicy"));
+    private static final int progressionSeconds=Math.clamp(Integer.getInteger("pilot.naturalSeconds",900),300,1800);
+    private static long naturalStarted;
     static int age,phase,wait;
     private static int observedRequest;
     private static void observeDrops(Minecraft m){
@@ -59,7 +65,10 @@ final class ModelLab {
     static java.util.concurrent.CompletableFuture<?> ready;
     static void advance(Minecraft m,String mode){
         if(!Boolean.getBoolean("pilot.sandbox")||!m.gameDirectory.getName().startsWith("pilot-sandbox-lab-"))return;
-        if(++age>18000){RunTest.done(m,"LAB closed at time limit");return;}
+        if(++age>(progression?(progressionSeconds+90)*20:18000)){
+            if(progression&&Pilot.active())Pilot.stop(m,"自然连续生存：试验游戏刻保护上限");
+            RunTest.done(m,"LAB closed at time limit");return;
+        }
         if(phase==3){interrupted(m);return;}
         if(phase==4){
             if(Pilot.active())return;
@@ -89,8 +98,36 @@ final class ModelLab {
             if(!observation.isDone())return;
             Pilot.survive(m,true,observation.join());phase=2;return;
         }
-        if(phase==2){observeDrops(m);if(!Pilot.active())RunTest.done(m,"LAB closed · "+Pilot.status);return;}
+        if(phase==2){
+            if(naturalWorld){
+                if(java.nio.file.Files.exists(m.gameDirectory.toPath().resolve("STOP"))){
+                    if(Pilot.active())Pilot.stop(m,"自然世界实验由用户停止");
+                    RunTest.done(m,"NATURAL stopped");return;
+                }
+                if(progression&&naturalStarted>0&&System.nanoTime()-naturalStarted>=progressionSeconds*1000000000L){
+                    if(Pilot.active())Pilot.stop(m,"自然连续生存：试验时限到达");
+                    RunTest.done(m,"NATURAL progression budget reached");return;
+                }
+                if(!progression&&Pilot.active()&&m.player!=null&&m.player.isAlive()&&Workshop.count(m,"stone_pickaxe")>0){
+                    Pilot.stop(m,"自然世界：实际背包已获得石镐");
+                    RunTest.done(m,"NATURAL goal acquired · "+RunTest.bag(m));return;
+                }
+            }
+            observeDrops(m);if(!Pilot.active())RunTest.done(m,"LAB closed · "+Pilot.status);return;
+        }
         if(m.player==null||m.level==null||m.gui.screen()!=null||m.gui.overlay()!=null||!m.player.onGround())return;
+        if(phase==0&&naturalWorld){
+            var server=m.getSingleplayerServer();
+            if(server==null||server.isPublished()||m.gameMode==null||m.gameMode.getPlayerMode()!=net.minecraft.world.level.GameType.SURVIVAL
+                ||m.level.getDifficulty()!=net.minecraft.world.Difficulty.NORMAL||!m.player.getInventory().isEmpty()){
+                RunTest.done(m,"NATURAL start unavailable");return;
+            }
+            if(!RunAdvisor.available(Pilot.brain)){if(++wait>100)RunTest.done(m,"NATURAL model unavailable");return;}
+            Control.cfg.pause=false; // genuine daylight/monster progression even during model requests
+            RunTest.log("NATURAL ordinary world seed="+System.getProperty("pilot.naturalSeed")+" spawn="+m.player.blockPosition().toShortString()+" initial="+RunTest.bag(m));
+            naturalStarted=System.nanoTime();
+            Pilot.survive(m,true);phase=2;return;
+        }
         if(phase==0){
             var server=m.getSingleplayerServer();var base=m.player.blockPosition().immutable();
             if(server==null||server.isPublished()||!m.player.getInventory().isEmpty()){RunTest.done(m,"LAB setup unavailable");return;}
@@ -120,10 +157,12 @@ final class ModelLab {
                 }else if(mode.equals("lab-axe")){
                     var root=probe?base.south(5+variant%3).east(variant%2):base.east(4);
                     level.setBlockAndUpdate(root.below(),Blocks.DIRT.defaultBlockState());
-                    for(int y=0;y<4;y++)level.setBlockAndUpdate(root.above(y),(probe?Blocks.BIRCH_LOG:Blocks.OAK_LOG).defaultBlockState());
+                    for(int y=0;y<4;y++)level.setBlockAndUpdate(root.above(y),(emptyStart&&variant>=6?Blocks.SPRUCE_LOG:probe?Blocks.BIRCH_LOG:Blocks.OAK_LOG).defaultBlockState());
                     for(int x=-1;x<=1;x++)for(int z=-1;z<=1;z++)
-                        level.setBlockAndUpdate(root.offset(x,4,z),(probe?Blocks.BIRCH_LEAVES:Blocks.OAK_LEAVES).defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.DISTANCE,1));
-                    for(var stack:List.of(new ItemStack(Items.STONE_PICKAXE),new ItemStack(probe?Items.BIRCH_PLANKS:Items.OAK_PLANKS,probe?9+variant:6),new ItemStack(Items.COBBLESTONE,probe?5+variant:3)))
+                        level.setBlockAndUpdate(root.offset(x,4,z),(emptyStart&&variant>=6?Blocks.SPRUCE_LEAVES:probe?Blocks.BIRCH_LEAVES:Blocks.OAK_LEAVES).defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.DISTANCE,1));
+                    if(stoneStart)for(int x=-3;x<=3;x++)for(int y=0;y<2;y++)
+                        level.setBlockAndUpdate(base.offset(x,y,-4),Blocks.STONE.defaultBlockState());
+                    if(!emptyStart)for(var stack:List.of(new ItemStack(Items.STONE_PICKAXE),new ItemStack(probe?Items.BIRCH_PLANKS:Items.OAK_PLANKS,probe?9+variant:6),new ItemStack(Items.COBBLESTONE,probe?5+variant:3)))
                         user.getInventory().add(stack);
                 }else if(mode.equals("lab-light")){
                     for(int x=-16;x<=16;x++)for(int z=-16;z<=16;z++)level.setBlockAndUpdate(base.offset(x,4,z),Blocks.STONE.defaultBlockState());
@@ -131,9 +170,9 @@ final class ModelLab {
                     for(int z:new int[]{-6,-2,2,6}){
                         var root=base.offset(-5-variant%2,0,z);
                         level.setBlockAndUpdate(root.below(),Blocks.DIRT.defaultBlockState());
-                        for(int h=0;h<3;h++)level.setBlockAndUpdate(root.above(h),(probe?Blocks.BIRCH_LOG:Blocks.OAK_LOG).defaultBlockState());
+                        for(int h=0;h<3;h++)level.setBlockAndUpdate(root.above(h),(emptyStart&&variant>=6?Blocks.SPRUCE_LOG:probe?Blocks.BIRCH_LOG:Blocks.OAK_LOG).defaultBlockState());
                         for(int a=-1;a<=1;a++)for(int b=-1;b<=1;b++)
-                            level.setBlockAndUpdate(root.offset(a,3,b),(probe?Blocks.BIRCH_LEAVES:Blocks.OAK_LEAVES).defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.DISTANCE,1));
+                            level.setBlockAndUpdate(root.offset(a,3,b),(emptyStart&&variant>=6?Blocks.SPRUCE_LEAVES:probe?Blocks.BIRCH_LEAVES:Blocks.OAK_LEAVES).defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.DISTANCE,1));
                     }
                     for(var stack:List.of(new ItemStack(Items.STONE_PICKAXE),new ItemStack(Items.STONE_SWORD),new ItemStack(Items.COBBLESTONE,probe?11+variant:8)))
                         user.getInventory().add(stack);
@@ -159,6 +198,6 @@ final class ModelLab {
         if(mode.equals("lab-fault")){
             Control.cfg.calls=1;wait=0;phase=3;Pilot.survive(m,true,"T03 断流触发，当前只记录请求，不执行游戏动作");return;
         }
-        Pilot.survive(m,true,mode.equals("lab-axe")?"A09 先合成石斧，再用石斧砍同一树干四块原木，目标数量为2也要完整采完4块并入包，不能用镐。":mode.equals("lab-light")?Reports.LIGHT:Reports.FOREST);phase=2;
+        Pilot.survive(m,true,stoneStart?"A09 空手升级。空背包采完整树干4块，制作木镐、采石，再制作石镐。":emptyStart?"A09 空手开局。先采完同一树干全部4块原木，收进背包，再制作木镐。":mode.equals("lab-axe")?"A09 先合成石斧，再用石斧砍同一树干四块原木，目标数量为2也要完整采完4块并入包，不能用镐。":mode.equals("lab-light")?Reports.LIGHT:Reports.FOREST);phase=2;
     }
 }

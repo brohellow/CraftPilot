@@ -11,6 +11,15 @@ final class RunRecorder {
     private static final Gson JSON=new Gson();
     private final Path file=Journal.HOME.resolve("records").resolve(System.currentTimeMillis()+"-"+UUID.randomUUID()+".jsonl");
     private final String model;
+    static boolean progression(Minecraft m){
+        return Boolean.getBoolean("pilot.sandbox")&&"progression-v1".equals(System.getProperty("pilot.naturalPolicy"))
+            &&System.getProperty("pilot.naturalSeed")!=null
+            &&m.gameDirectory.getName().startsWith("pilot-sandbox-lab-natural-");
+    }
+    private Map<String,Object> lastOutcome=Map.of(),actualActionStart=Map.of();
+    private String nextProgressionAction="";
+    void progressionActionCode(String action){nextProgressionAction=action;}
+    Map<String,Object> progressionOutcome(){return lastOutcome;}
     private String lastStage="";
     private final List<String> stages=new ArrayList<>();
     private final List<Object> milestones=new ArrayList<>();
@@ -62,6 +71,17 @@ final class RunRecorder {
                 if(!stack.isEmpty())bag.merge(SurvivalHands.item(stack),stack.getCount(),Integer::sum);
             }
             data.put("inventory",bag);data.put("emptyArmorSlots",RunGuide.armorGap(m));
+            if(progression(m)){
+                var q=p.blockPosition();
+                data.put("position",List.of(q.getX(),q.getY(),q.getZ()));
+                data.put("daylight",m.level.isBrightOutside());
+                data.put("biome",m.level.getBiome(q).unwrapKey().map(key->key.identifier().toString()).orElse("unknown"));
+                data.put("onGround",p.onGround());data.put("inWater",p.isInWater());
+                if(m.level.isLoaded(q.below()))data.put("groundBlock",Pilot.block(m,q.below()));
+                var held=p.getMainHandItem();
+                data.put("heldItem",SurvivalHands.item(held));
+                if(held.isDamageableItem())data.put("heldRemaining",held.getMaxDamage()-held.getDamageValue());
+            }
         }
         return data;
     }
@@ -110,7 +130,23 @@ final class RunRecorder {
         }
         row.put("type",type);row.put("detail",detail);row.put("phase",j.phase);
         row.put("time",Instant.now().toString());row.put("model",model);row.put("request",calls);
+        if(progression(m)&&type.equals("action")){
+            row.put("actionCode",nextProgressionAction);
+            var begun=new LinkedHashMap<String,Object>();
+            begun.put("request",calls);begun.put("tick",j.ticks);begun.put("actionCode",nextProgressionAction);
+            for(String k:List.of("position","inventory","health","hunger"))if(row.containsKey(k))begun.put(k,row.get(k));
+            actualActionStart=Map.copyOf(begun);
+        }
         Journal.append(file,JSON.toJson(row));
+        if(progression(m)&&Set.of("result","failure","interrupted").contains(type)){
+            var out=new LinkedHashMap<String,Object>();
+            out.put("request",calls);out.put("tick",j.ticks);out.put("type",type);out.put("detail",String.valueOf(detail));
+            for(String k:List.of("position","inventory","inventoryDelta","health","hunger"))if(row.containsKey(k))out.put(k,row.get(k));
+            boolean executed=Objects.equals(actualActionStart.get("request"),calls);
+            out.put("actionStarted",executed);
+            if(executed)out.put("actionStart",actualActionStart);
+            lastOutcome=Map.copyOf(out);
+        }
         if(Set.of("torch","pickup","result","failure","interrupted","transition").contains(type)){
             var sample=new LinkedHashMap<String,Object>();
             for(String k:List.of("type","detail","tick","inventoryDelta","light","openSky","placedThisSession","health","hunger","dimension"))

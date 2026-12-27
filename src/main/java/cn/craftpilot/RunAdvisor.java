@@ -115,6 +115,39 @@ final class RunAdvisor implements RunStep {
                 for(String key:List.of("dragon","returned","deaths","placedThisSession"))if(Boolean.FALSE.equals(context.get(key))||Integer.valueOf(0).equals(context.get(key)))context.remove(key);
             }
             context.putAll(Vitals.snapshot(m));
+            if(RunRecorder.progression(m)){
+                context.put("requestId",log.calls+1);context.put("lastOutcome",log.progressionOutcome());
+                var here=m.player.blockPosition();var grid=new Navigator.Terrain(m.level);
+                int neighbors=0;int lowest=0;
+                for(var dir:net.minecraft.core.Direction.Plane.HORIZONTAL){
+                    var q=here.relative(dir);
+                    if(!grid.stand(q))q=grid.stand(q.above())?q.above():q.below();
+                    if(grid.stand(q)&&grid.transition(here,q)){neighbors++;lowest=Math.min(lowest,q.getY()-here.getY());}
+                }
+                context.put("safeLocalNeighbors",neighbors);context.put("safeLocalLowestStep",lowest);
+                if(Boolean.getBoolean("pilot.naturalRoutes")){
+                    context.put("originStandable",grid.stand(here));
+                    context.put("edgeSupport",Navigator.supportedEdge(m)!=null);
+                }
+                // Count only loaded candidate blocks with an actual reachable mining ray; not hidden ores or predicted trees.
+                int logs=0,stone=0;double closestLog=Double.POSITIVE_INFINITY,closestStone=Double.POSITIVE_INFINITY;
+                for(var q:net.minecraft.core.BlockPos.withinManhattan(here,5,3,5)){
+                    if(!m.level.isLoaded(q)||q.equals(here.below()))continue;
+                    var block=m.level.getBlockState(q);
+                    boolean rawLog=block.is(net.minecraft.tags.BlockTags.LOGS);
+                    boolean rawStone=block.is(net.minecraft.world.level.block.Blocks.STONE);
+                    if((!rawLog&&!rawStone)||Sense.mineHit(m,q)==null)continue;
+                    double distance=Math.sqrt(q.distSqr(here));
+                    if(rawLog){logs++;closestLog=Math.min(closestLog,distance);}
+                    if(rawStone){stone++;closestStone=Math.min(closestStone,distance);}
+                }
+                context.put("directReachCoverage","Loaded +/-5X/Z +/-3Y Manhattan scan, Sense.mineHit restricted direct ray only: allowed logs and stone, not deepslate/blackstone, not path planning or hidden resources");
+                context.put("directReachLogBlocks",logs);context.put("directReachStoneBlocks",stone);
+                if(logs>0)context.put("directReachLogDistance",closestLog);
+                if(stone>0)context.put("directReachStoneDistance",closestStone);
+                var danger=Combat.danger(m);
+                if(danger!=null)context.put("visibleThreat",Map.of("kind",Combat.id(danger),"distance",Math.sqrt(m.player.distanceToSqr(danger))));
+            }
             if(stage==RunGuide.PORTAL)context.put("portalChecklist",Map.of("foodNeed",Math.max(0,3-Combat.foodCount(m)),"igniterNeed",Math.max(0,1-count(m,"flint_and_steel")),"armorMissing",RunGuide.armorGap(m),"minHealth",14,"minHunger",14));
             context.put("daylight",m.level.isBrightOutside());if(options.keySet().stream().anyMatch(k->k.contains("hunt")||k.contains("food")||k.contains("pearl")))context.put("visibleSources",visible(m));
             context.put("threat",Combat.threat(m));context.put("food",Combat.foodCount(m));
@@ -135,6 +168,11 @@ final class RunAdvisor implements RunStep {
                 }
                 if(compact.size()<bag.size()){
                     context.put("inventory",compact);
+                    if(RunRecorder.progression(m)){
+                        var removed=new TreeSet<String>();
+                        for(var key:bag.keySet())if(!compact.containsKey(key.toString()))removed.add(key.toString());
+                        context.put("inventoryCompactionRemoved",removed);
+                    }
                     log.write(m,j,"inventoryBytes",Map.of("before",JSON.toJson(bag).getBytes(java.nio.charset.StandardCharsets.UTF_8).length,"after",JSON.toJson(compact).getBytes(java.nio.charset.StandardCharsets.UTF_8).length));
                 }
             }
@@ -157,7 +195,7 @@ final class RunAdvisor implements RunStep {
                 boolean collecting=options.keySet().stream().anyMatch(k->!Set.of("pass","fail","inconclusive").contains(k));
                 context.remove("stage");context.remove("stages");
                 if(collecting){
-                    guidance=test.startsWith("A09 ")?"仅选choices中的动作，先做石斧再伐木，只返回一个goal的JSON。":COLLECT;
+                    guidance=test.startsWith("A09 空手")?COLLECT:test.startsWith("A09 ")?"仅选choices中的动作，先做石斧再伐木，只返回一个goal的JSON。":COLLECT;
                     context.remove("initial");context.remove("evidence");context.put("recent",log.recent(true));
                     context.put("pickupEvents",log.tries);
                 }else{
@@ -169,7 +207,8 @@ final class RunAdvisor implements RunStep {
                         context.put("actions",log.lightEvidence());context.put("finalInventory",log.snapshot(m,j).get("inventory"));context.put("choices",options);
                         context.put("trackedPickupEvents",log.got);
                         context.put("finalLogCount",count(m,"log"));
-                        guidance="坐标pos按x,y,z排列，remaining是该树剩余方块，tool是破坏时手持物，背包里的物品未必手持。trackedPickupEvents只计追踪器捕获的事件，可能漏记自动拾取。以初始与最终背包的原木数量差核对入包，另核对造斧、每块原木的工具和坐标。按test选择pass、fail或inconclusive。只返回goal JSON。";
+                        if(test.startsWith("A09 空手"))context.put("inventoryChanges",log.changes());
+                        guidance=test.startsWith("A09 空手升级")?"根据完整背包变化和动作记录，核对空手采完4块原木、木镐、采石、石镐四阶段，按证据判断。只返回goal JSON。":test.startsWith("A09 空手")?"仅根据实测证据核对空背包开局、同一树干4块、采集后再制作木镐。转换木板会消耗原木，检查中间库存。只返回goal JSON。":"坐标pos按x,y,z排列，remaining是该树剩余方块，tool是破坏时手持物，背包里的物品未必手持。trackedPickupEvents只计追踪器捕获的事件，可能漏记自动拾取。以初始与最终背包的原木数量差核对入包，另核对造斧、每块原木的工具和坐标。按test选择pass、fail或inconclusive。只返回goal JSON。";
                     }
                     if(test.equals(Reports.LIGHT)){
                         context.clear();context.put("test",test);context.put("initial",log.baseline());

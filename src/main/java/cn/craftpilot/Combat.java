@@ -267,6 +267,10 @@ final class Combat implements RunStep {
         int have=goal.equals("food")?foodCount(m):guard?0:Workshop.count(m,goal);
         if(!guard && have>=want){cancel(m);message="背包已确认 "+goal+" "+have+"/"+want;return true;}
         Entity next=danger(m);
+        // This ordinary progression candidate does not authorize hostile-mob combat.
+        // A food hunt may not switch to defending/chasing a newly visible enemy inside this tick.
+        if(RunRecorder.progression(m)&&goal.equals("food")&&next!=null)
+            throw new IllegalStateException("自然狩猎遇到威胁，停止狩猎");
         if(seekCover(m,next))return false;
         if(shield&&(ticks>=nextGuard-9||next!=target||next==null||p.distanceToSqr(next)>36))lower(m);
         if(next!=null&&p.distanceToSqr(next)<36&&SurvivalHands.item(p.getOffhandItem()).equals("shield")

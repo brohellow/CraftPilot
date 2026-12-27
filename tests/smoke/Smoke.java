@@ -64,10 +64,12 @@ public class Smoke {
             if(System.getProperty("pilot.run")!=null){
                 String mode=System.getProperty("pilot.run");
                 if(mode.equals("resume")){m.createWorldOpenFlows().openWorld("PilotTest",m::stop);return;}
-                boolean wild=mode.equals("natural")||mode.equals("advisor")||mode.equals("wild")||mode.equals("end")||mode.equals("eye")||mode.equals("return");
+                boolean naturalLab=mode.equals("lab-axe")&&Boolean.getBoolean("pilot.trainingProbe")&&Boolean.getBoolean("pilot.emptyStart")&&Boolean.getBoolean("pilot.stoneStart")&&System.getProperty("pilot.naturalSeed")!=null;
+                long seed=naturalLab?Long.parseLong(System.getProperty("pilot.naturalSeed")):24128L;
+                boolean wild=naturalLab||mode.equals("natural")||mode.equals("advisor")||mode.equals("wild")||mode.equals("end")||mode.equals("eye")||mode.equals("return");
                 var runSettings=new LevelSettings("Survival test",GameType.SURVIVAL,
                     new LevelSettings.DifficultySettings(wild||mode.startsWith("lab-")||mode.equals("lighting")||mode.equals("recovery")?Difficulty.NORMAL:Difficulty.PEACEFUL,false,false),false,WorldDataConfiguration.DEFAULT);
-                m.createWorldOpenFlows().createFreshLevel("PilotTest",runSettings,new WorldOptions(24128L,wild,false),
+                m.createWorldOpenFlows().createFreshLevel("PilotTest",runSettings,new WorldOptions(seed,wild,false),
                     wild?WorldPresets::createNormalWorldDimensions:access->access.lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(WorldPresets.FLAT).value().createWorldDimensions(),m.gui.screen());
                 return;
             }

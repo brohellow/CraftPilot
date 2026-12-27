@@ -62,6 +62,25 @@ final class Navigator implements RunStep {
         if(distanceXZ(m.player.getX(),m.player.getZ(),nav.from)>.19)nav.route.addFirst(nav.from);
         return nav;
     }
+    // Recover only when the footprint already overlaps a verified, same-height supporting block.
+    static Navigator supportedEdge(Minecraft m){
+        if(!RunRecorder.progression(m)||!Boolean.getBoolean("pilot.naturalRoutes"))return null;
+        var p=m.player;var here=p.blockPosition();var grid=new Terrain(m.level);
+        if(!p.onGround()||p.isInWater()||p.isOnFire()||p.isInLava()||Combat.threat(m)
+            ||Atlas.forbidden(here)||Math.abs(p.getY()-here.getY())>.005||grid.stand(here)
+            ||!grid.open(here)||!grid.open(here.above())||!m.level.getBlockState(here.below()).isAir())return null;
+        var box=p.getBoundingBox();
+        for(var dir:net.minecraft.core.Direction.Plane.HORIZONTAL){
+            var q=here.relative(dir);
+            if(!grid.stand(q)||!grid.transition(here,q)||!grid.open(q)||!grid.open(q.above())
+                ||!m.level.getBlockState(q.below()).isCollisionShapeFullBlock(m.level,q.below()))continue;
+            if(Math.min(q.getX()+1,box.maxX)-Math.max(q.getX(),box.minX)<.04
+                ||Math.min(q.getZ()+1,box.maxZ)-Math.max(q.getZ(),box.minZ)<.04)continue;
+            var nav=new Navigator(q,0);nav.localRoute=true;nav.from=here;nav.route.add(q);
+            return nav;
+        }
+        return null;
+    }
     static boolean enhanced(){
         return net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("cheesecake");
     }

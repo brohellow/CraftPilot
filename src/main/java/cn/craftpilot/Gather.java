@@ -51,6 +51,61 @@ final class Gather implements RunStep {
         if(inv.getSelectedSlot()!=slot){inv.setSelectedSlot(slot);return false;}
         return true;
     }
+    // Isolated canopy experiment: open a direct line to a verified natural trunk.
+    private BlockPos leaf,leafTarget;
+    private int leafTicks,openedLeaves;
+    private boolean canopyTrial(Minecraft m){
+        return RunRecorder.progression(m)&&Boolean.getBoolean("pilot.canopyTrial")&&scout;
+    }
+    private boolean supportedToHarvest(Minecraft m,BlockPos q){
+        var p=m.player;var box=p.getBoundingBox();
+        if(!m.level.isLoaded(q)||Atlas.forbidden(q)||q.equals(p.blockPosition().below())
+            ||q.getY()>=p.blockPosition().getY()||!p.onGround()||p.isInWater()||p.isOnFire()
+            ||Combat.threat(m)||Vitals.emergency(m)||p.getHealth()<16||p.getFoodData().getFoodLevel()<14)return false;
+        if(box.maxX>q.getX()&&box.minX<q.getX()+1&&box.maxZ>q.getZ()&&box.minZ<q.getZ()+1)return false;
+        if(!new Navigator.Terrain(m.level).stand(p.blockPosition()))return false;
+        var state=m.level.getBlockState(q);var persistent=net.minecraft.world.level.block.state.properties.BlockStateProperties.PERSISTENT;
+        if(!state.is(net.minecraft.tags.BlockTags.LEAVES)||!state.hasProperty(persistent)||state.getValue(persistent)
+            ||state.hasBlockEntity()||!state.getFluidState().isEmpty()||Sense.mineHit(m,q)==null)return false;
+        if(!q.below().equals(leafTarget)||!m.level.isLoaded(leafTarget)||!confirmed.contains(leafTarget)
+            ||!Pilot.block(m,leafTarget).endsWith("_log")||Atlas.forbidden(leafTarget))return false;
+        // The one leaf being cleared must be immediately over solid trunk, away from the player's support.
+        return m.level.getBlockState(leafTarget).isCollisionShapeFullBlock(m.level,leafTarget)
+            &&m.level.getBlockState(q.above()).isAir();
+    }
+    private boolean findCanopyOpening(Minecraft m){
+        if(!canopyTrial(m)||openedLeaves>=2||!tree.isEmpty()||leaf!=null||!m.player.onGround())return false;
+        var here=m.player.blockPosition();
+        if(!m.level.getBlockState(here.below()).is(net.minecraft.tags.BlockTags.LEAVES))return false;
+        for(var q:logs){
+            if(q.getY()!=here.getY()-2||q.distSqr(here)>10||blocked.contains(q))continue;
+            leafTarget=q;
+            if(!supportedToHarvest(m,q.above()))continue;
+            leaf=q.above().immutable();leafTicks=0;
+            if(Pilot.run!=null)Pilot.run.j.recorder.write(m,Pilot.run.j,"canopy_start",Map.of("leaf",leaf.toShortString(),"trunk",q.toShortString(),"standing",here.toShortString()));
+            return true;
+        }
+        leafTarget=null;return false;
+    }
+    private boolean clearCanopy(Minecraft m){
+        var p=m.player;
+        if(m.level.getBlockState(leaf).isAir()){
+            m.gameMode.stopDestroyBlock();openedLeaves++;
+            if(Pilot.run!=null)Pilot.run.j.recorder.write(m,Pilot.run.j,"canopy_open",Map.of("leaf",leaf.toShortString(),"trunk",leafTarget.toShortString(),"inReach",Sense.mineHit(m,leafTarget)!=null));
+            leaf=null;leafTarget=null;leafTicks=0;cooldown=3;scanning=false;return false;
+        }
+        if(!supportedToHarvest(m,leaf)||++leafTicks>30)throw new IllegalStateException("树冠遮挡或安全条件变化");
+        if(!readyHands(m)){leafTicks--;return false;}
+        var hit=Sense.mineHit(m,leaf);
+        if(hit==null)throw new IllegalStateException("树冠射线变化");
+        var d=hit.getLocation().subtract(p.getEyePosition());
+        p.setYRot((float)Math.toDegrees(Math.atan2(-d.x,d.z)));
+        p.setXRot((float)-Math.toDegrees(Math.atan2(d.y,Math.hypot(d.x,d.z))));
+        if(leafTicks==1)m.gameMode.startDestroyBlock(leaf,hit.getDirection());
+        else m.gameMode.continueDestroyBlock(leaf,hit.getDirection());
+        if(leafTicks%4==1)p.swing(InteractionHand.MAIN_HAND);
+        message="清理目标树干上方的一片天然树叶";return false;
+    }
     private int ticks, cooldown, digTicks, removed;
     private Navigator nav;
     private BlockPos trunk;
@@ -144,7 +199,7 @@ final class Gather implements RunStep {
         if(seedPickup!=null)seedPickup.cancel(m);
         if(nav!=null)nav.cancel(m);
         if(pickup!=null)pickup.cancel(m);
-        if(digTicks>0 && m.gameMode!=null)m.gameMode.stopDestroyBlock();
+        if((digTicks>0||leafTicks>0) && m.gameMode!=null)m.gameMode.stopDestroyBlock();
         digTicks=0;
     }
     private final List<BlockPos> logs=new ArrayList<>();
@@ -249,6 +304,7 @@ final class Gather implements RunStep {
         }
         if(++ticks>6000 || removed>want+(whole?34:2))throw new IllegalStateException("没有拾取到足够原木，暂停采集");
         if(cooldown>0){cooldown--;return false;}
+        if(leaf!=null)return clearCanopy(m);
         if(pickup!=null){
             if(count>before&&!pickup.groupPending()){pickup.cancel(m);pickup=null;cut=null;cooldown=2;return false;}
             try{
@@ -291,6 +347,7 @@ final class Gather implements RunStep {
                 if(!tree.isEmpty()){
                     blocked.addAll(tree.keySet());tree.clear();message="树顶不可安全触及，保留高处原木";return false;
                 }
+                if(findCanopyOpening(m))return false;
                 if(searchFurther(m))return false;
                 throw new IllegalStateException((scout?"附近已加载区域":"16 格范围内")+"没有可达的带树冠原木");
             }

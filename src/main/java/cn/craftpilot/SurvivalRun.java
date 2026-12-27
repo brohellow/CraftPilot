@@ -37,6 +37,14 @@ final class SurvivalRun {
     private int delay,waiting,quiet,failed,leg,again;
     private String label="",lastFailure="";
     private final Deque<BlockPos> recent=new ArrayDeque<>();
+    private int progressionRoams;
+    private static boolean trialRoutes(Minecraft m){
+        return RunRecorder.progression(m)&&Boolean.getBoolean("pilot.naturalRoutes");
+    }
+    private static boolean trialField(Minecraft m){
+        return trialRoutes(m)&&Boolean.getBoolean("pilot.naturalField");
+    }
+    private long progressionCombatStart;
     private static final int EYES=20;
     private record Armor(EquipmentSlot slot,String id,int iron){}
     private static final List<Armor> SUIT=List.of(new Armor(EquipmentSlot.CHEST,"iron_chestplate",8),
@@ -106,7 +114,9 @@ final class SurvivalRun {
     }
     private void start(Minecraft m,String phase,RunStep next){
         step=next;label=phase;actionHealth=m.player.getHealth();
+        if(RunRecorder.progression(m)&&next instanceof Combat)progressionCombatStart=j.ticks;
         if(!(next instanceof RunAdvisor)){
+            if(RunRecorder.progression(m))j.recorder.progressionActionCode(action);
             j.recorder.stage(m,j,RunGuide.stage(m,j).name());j.recorder.write(m,j,"action",phase);
         }
         if(phase.equals("定位末地要塞"))j.stronghold=true;
@@ -180,6 +190,14 @@ final class SurvivalRun {
         try{
             if(!p.onGround()&&step==null&&!p.isInWater())return null;
             boolean crossing=step instanceof WaterCrossing || step instanceof GateRoute gate&&gate.swimming();
+            // Ordinary food hunting may otherwise turn into a hostile-mob battle inside Combat.tick.
+            if(RunRecorder.progression(m)&&advisor!=null&&step instanceof Combat&&Set.of("food","eat").contains(action)
+                    &&(Combat.threat(m)||p.getHealth()<actionHealth
+                    ||action.equals("food")&&(j.ticks-progressionCombatStart>=600||p.getHealth()<14||p.getFoodData().getFoodLevel()<9))){
+                planned.clear();release(m);
+                j.recorder.write(m,j,"interrupted",action+" · 自然食物操作保护：风险变化或狩猎时限，重新检查");
+                return null;
+            }
             if(advisor==null&&!crossing&&p.isInWater()&&m.level.dimension()==Level.OVERWORLD&&!(step instanceof PoolCaster)){
                 interrupt(m);start(m,"寻找安全上岸点",new WaterCrossing(p.blockPosition()));return null;
             }
@@ -187,7 +205,7 @@ final class SurvivalRun {
                 planned.clear();release(m);j.recorder.write(m,j,"interrupted","环境风险变化，重选应急操作");return null;
             }
             if(advisor!=null&&step!=null&&!(step instanceof RunAdvisor||step instanceof Combat||step instanceof EndFight||step instanceof Emergency||step instanceof LabObservation)
-                    &&!crossing&&(p.getHealth()<actionHealth||j.ticks%10==0&&Combat.threat(m))){
+                    &&!crossing&&(p.getHealth()<actionHealth||j.ticks%10==0&&!(step instanceof SafeExit)&&Combat.threat(m))){
                 planned.clear();release(m);j.recorder.write(m,j,"interrupted",action+" 受到攻击，等待模型重选");return null;
             }
             if(advisor==null&&!crossing&&!(step instanceof Combat || step instanceof EndFight) && j.ticks%5==0 && !ownsScreen(m)){
@@ -217,8 +235,17 @@ final class SurvivalRun {
                 options(m).forEach((key,value)->names.put(key,value.description()));
                 names.keySet().removeIf(k->blocked.getOrDefault(k,0)>=2);
                 if(test.startsWith("A09 ")){
-                    if(count(m,"log")>=2||j.recorder.calls>=7)reviewing=true;
-                    if(!reviewing)names.keySet().retainAll(Set.of("pause","defend","stone_axe","wood"));
+                    if(test.startsWith("A09 空手")){
+                        boolean upgrade=test.startsWith("A09 空手升级");
+                        if(count(m,upgrade?"stone_pickaxe":"wooden_pickaxe")>0||j.recorder.calls>=10)reviewing=true;
+                        if(!reviewing){
+                            names.keySet().retainAll(Set.of("pause","defend","wood","planks","wooden_pickaxe","mine_stone_material","stone_pickaxe"));
+                            if(!upgrade){names.remove("mine_stone_material");names.remove("stone_pickaxe");}
+                        }
+                    }else{
+                        if(count(m,"log")>=2||j.recorder.calls>=7)reviewing=true;
+                        if(!reviewing)names.keySet().retainAll(Set.of("pause","defend","stone_axe","wood"));
+                    }
                 }
                 if(test.equals(Reports.LIGHT)){
                     int logs=Workshop.usable(m,"log"),boards=Workshop.usable(m,"planks");
@@ -266,7 +293,7 @@ final class SurvivalRun {
                 }
                 var selected=options(m).get(action);
                 if(selected==null){
-                    j.recorder.write(m,j,"interrupted",action+" 条件已变化，未执行");
+                    j.recorder.write(m,j,RunRecorder.progression(m)?"request_cancelled":"interrupted",action+" 条件已变化，未执行");
                     delay=10;return null;
                 }
                 planned.addAll(review.planned());
@@ -284,7 +311,11 @@ final class SurvivalRun {
             var old=step;
             String why=ex.getMessage()==null?"执行受阻":ex.getMessage();
             Recovery.note(m,why);planned.clear();release(m);j.failures++;j.event(m,label+" · "+why);
-            j.recorder.write(m,j,"failure",action+" · "+why);
+            if(RunRecorder.progression(m)&&old instanceof RunAdvisor)
+                j.recorder.write(m,j,"request_cancelled","模型回复/请求未执行宏动作 · "+why);
+            else if(RunRecorder.progression(m)&&action.equals("food")&&why.equals("自然狩猎遇到威胁，停止狩猎"))
+                j.recorder.write(m,j,"interrupted",action+" · "+why);
+            else j.recorder.write(m,j,"failure",action+" · "+why);
             if(old instanceof RunAdvisor&&why.equals("现场变化，已废弃回复")){delay=6;return null;}
             if(old instanceof RunAdvisor&&why.startsWith("模型请求已取消"))return "请求已取消，已释放控制";
             if(old instanceof RunAdvisor){j.lastAdvice=why;return "模型请求暂停 · "+why;}
@@ -323,6 +354,10 @@ final class SurvivalRun {
         }
         if(out.containsKey("defend")&&m.level.dimension()!=Level.END){
             out.keySet().retainAll(Set.of("pause","pass","fail","inconclusive","defend","shore","home","return","base"));
+            if(trialField(m)){
+                var escape=escapePath(m);
+                if(!escape.isEmpty())out.put("evade",new Option("沿核验平地避险",()->start(m,"短程安全撤离",new SafeExit(m,escape))));
+            }
             return out;
         }
         int required=Combat.returnMeals(m),food=Combat.availableFood(m);
@@ -413,7 +448,7 @@ final class SurvivalRun {
             if(stoneReady&&count(m,"stone_axe")==0)out.put("stone_axe",new Option("先合成石斧，再整树采木",()->craft(m,"stone_axe",1)));
             else if(timber>=overhead+3&&count(m,"wooden_axe")==0)out.put("wooden_axe",new Option("用木板和木棍制木斧",()->craft(m,"wooden_axe",1)));
         }
-        if(!test.isEmpty()&&!axeLab||axeLab&&equipped||test.isEmpty()&&stock<6&&(timber<24||stock<2)
+        if(!test.isEmpty()&&!axeLab||axeLab&&(equipped||test.startsWith("A09 空手"))||test.isEmpty()&&stock<6&&(timber<24||stock<2)
             &&(equipped||!out.containsKey("stone_axe"))&&!out.containsKey("wooden_axe"))
             out.put("wood",new Option(equipped?"持斧采完整树干":"徒手采第一棵树",()->start(m,"采集原木",new Gather(count(m,"log")+(axeLab?2:test.isEmpty()?(equipped?5:3):6),true).whole())));
         int logs=Workshop.usable(m,"log"),boards=Workshop.usable(m,"planks"),stone=count(m,"stone_material");
@@ -448,7 +483,7 @@ final class SurvivalRun {
         if(!Quarry.hasPick(m)&&logs*4+boards>=3)out.put("wooden_pickaxe",new Option("做木镐",()->craft(m,"wooden_pickaxe",1)));
         if(Quarry.hasPick(m)&&back==null){
             var ores=new LinkedHashMap<String,Integer>();
-            ores.put("stone_material",stone<12?12:Math.min(128,stone+24));ores.put("coal",count(m,"coal")+3);
+            ores.put("stone_material",test.startsWith("A09 空手升级")?3:stone<12?12:Math.min(128,stone+24));ores.put("coal",count(m,"coal")+3);
             ores.put("flint",count(m,"flint")+4);
             if(!missing(m,"stone_pickaxe","iron_pickaxe","diamond_pickaxe","netherite_pickaxe"))ores.put("raw_iron",count(m,"raw_iron")+8);
             if(!missing(m,"iron_pickaxe","diamond_pickaxe","netherite_pickaxe"))ores.put("diamond",3);
@@ -506,30 +541,180 @@ final class SurvivalRun {
         if(d.valid()&&FieldSkills.allowed(test,d))out.put(op+"_"+id,new Option(op+" "+id+" "+n,
             ()->start(m,op+" "+id,FieldSkills.create(m,d))));
     }
+    // Trial only: follow a short checked line away from the observed threat. Never pursue or attack.
+    private static List<BlockPos> escapePath(Minecraft m){
+        var p=m.player;var e=Combat.danger(m);
+        if(e==null||!p.onGround()||p.isInWater()||Vitals.emergency(m)||p.getHealth()<18
+                ||p.getFoodData().getFoodLevel()<15||p.distanceToSqr(e)<25||Quarry.pendingReturn(m)!=null)return List.of();
+        var start=p.blockPosition();var grid=new Navigator.Terrain(m.level);
+        if(!grid.stand(start))return List.of();
+        List<BlockPos> best=List.of();double score=0;
+        for(var dir:net.minecraft.core.Direction.Plane.HORIZONTAL){
+            var path=new ArrayList<BlockPos>();var prev=start;
+            double before=prev.distSqr(e.blockPosition());
+            for(int i=1;i<=8;i++){
+                var q=prev.relative(dir);
+                if(!grid.stand(q)||!grid.transition(prev,q)||!grid.open(q)||!grid.open(q.above())
+                    ||!m.level.getBlockState(q.below()).isCollisionShapeFullBlock(m.level,q.below())
+                    ||q.distSqr(e.blockPosition())<=prev.distSqr(e.blockPosition())+1)break;
+                path.add(q);prev=q;
+            }
+            double gain=prev.distSqr(e.blockPosition())-before;
+            if(path.size()>=4&&gain>score){score=gain;best=List.copyOf(path);}
+        }
+        return best;
+    }
+    private static final class SafeExit implements RunStep{
+        private final Navigator nav;private final int enemy;private final float hp;
+        private int ticks;
+        SafeExit(Minecraft m,List<BlockPos> path){
+            var e=Combat.danger(m);
+            if(e==null||path.isEmpty())throw new IllegalStateException("撤离路径已变化");
+            enemy=e.getId();hp=m.player.getHealth();nav=Navigator.localRoute(m,path);
+        }
+        public boolean tick(Minecraft m){
+            var e=Combat.danger(m);var p=m.player;
+            if(++ticks>110||p.getHealth()<hp||p.getHealth()<18||p.getFoodData().getFoodLevel()<14
+                ||Vitals.emergency(m)||!p.onGround()||p.isInWater()||e!=null&&(e.getId()!=enemy||p.distanceToSqr(e)<16))
+                throw new IllegalStateException("撤离保护：风险、落脚点或威胁变化");
+            return e==null||nav.tick(m);
+        }
+        public void cancel(Minecraft m){nav.cancel(m);}
+        public String status(){return "沿已核验平地撤离";}
+    }
+    // Optional secondary score among positions already admitted by the ordinary safe BFS.
+    // These features match field_forecast.py and fit_terrain.py. No new block is loaded.
+    private static final class GroundScore {
+        String schema;boolean enabled;double bias;double[] mean,scale,weights;
+        String[] feature_names;
+        static GroundScore load(Minecraft m){
+            if(!trialField(m)||!Boolean.getBoolean("pilot.canopyTrial")||!Boolean.getBoolean("pilot.terrainScore"))return null;
+            try{
+                var data=java.nio.file.Files.readAllBytes(m.gameDirectory.toPath().resolve("terrain-model.json"));
+                String sha=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(data));
+                if(!sha.equals(System.getProperty("pilot.terrainSha")))throw new IllegalArgumentException("terrain digest");
+                var net=new com.google.gson.Gson().fromJson(new String(data,java.nio.charset.StandardCharsets.UTF_8),GroundScore.class);
+                if(!"kaixin-terrain-v1".equals(net.schema)||!net.enabled||net.weights.length!=9||net.scale.length!=9||net.mean.length!=9
+                    ||!Arrays.equals(net.feature_names,new String[]{"safe_neighbors","lowest_step","open_sky","forest_type","on_canopy","loose_sand","dry_biome","snow_ice","air_below"}))
+                    throw new IllegalArgumentException("terrain schema");
+                return net;
+            }catch(Exception e){throw new IllegalStateException("地形模型校验失败",e);}
+        }
+        double score(Minecraft m,Navigator.Terrain grid,BlockPos pos){
+            int neighbors=0,lowest=0;
+            for(var dir:net.minecraft.core.Direction.Plane.HORIZONTAL){
+                var q=pos.relative(dir);
+                if(!m.level.isLoaded(q))continue;
+                if(!grid.stand(q))q=grid.stand(q.above())?q.above():q.below();
+                if(grid.stand(q)&&grid.transition(pos,q)){neighbors++;lowest=Math.min(lowest,q.getY()-pos.getY());}
+            }
+            String biome=m.level.getBiome(pos).unwrapKey().map(k->k.identifier().toString()).orElse("");
+            String floor=Pilot.block(m,pos.below());
+            double[] x={neighbors/4.,lowest,m.level.canSeeSky(pos)?1:0,
+                biome.contains("forest")||biome.contains("taiga")||biome.contains("jungle")||biome.contains("grove")?1:0,
+                floor.endsWith("_leaves")?1:0,floor.endsWith("sand")?1:0,
+                biome.contains("desert")||biome.contains("badlands")||biome.contains("beach")?1:0,
+                floor.contains("ice")||floor.contains("snow")?1:0,floor.equals("minecraft:air")?1:0};
+            double value=bias;
+            for(int i=0;i<9;i++)value+=weights[i]*Math.clamp((x[i]-mean[i])/scale[i],-3.,3.);
+            return 1./(1.+Math.exp(-value));
+        }
+    }
+    private GroundScore terrainNet;
+    private record GroundPoint(BlockPos pos,double cost) {}
+    private BlockPos chooseGround(Minecraft m,Navigator.Terrain grid,List<GroundPoint> candidates,BlockPos original){
+        if(candidates.size()<2||original==null)return original;
+        candidates.sort(Comparator.comparingDouble(GroundPoint::cost));
+        double bestCost=Double.MAX_VALUE,firstScore=0,chosenScore=0;
+        BlockPos selected=original;
+        var top=new ArrayList<Object>();
+        int scored=0;
+        for(var candidate:candidates){
+            if(scored>=64||candidate.cost()>candidates.getFirst().cost()+240)break;
+            var q=candidate.pos();
+            double prob=terrainNet.score(m,grid,q);
+            double adjusted=candidate.cost()-320*prob;
+            if(scored++==0)firstScore=prob;
+            if(adjusted<bestCost){selected=q;chosenScore=prob;bestCost=adjusted;}
+            if(top.size()<5)top.add(Map.of("q",q.toShortString(),"cost",candidate.cost(),"p",prob));
+        }
+        j.recorder.write(m,j,"terrain_choice",Map.of("count",scored,"baseline",original.toShortString(),
+            "selected",selected.toShortString(),"pBefore",firstScore,"pAfter",chosenScore,
+            "changed",!original.equals(selected),"top",top,"weights",System.getProperty("pilot.terrainSha")));
+        return selected;
+    }
     private void roam(Minecraft m,boolean tree){
         var here=m.player.blockPosition();
-        double angle=(j.heading++*2.3999632297)%6.2831853;
+        if(trialRoutes(m)){
+            var edge=Navigator.supportedEdge(m);
+            if(edge!=null){
+                j.recorder.write(m,j,"edge_recovery",Map.of("from",here.toShortString(),"reason","standing_over_adjacent_support"));
+                start(m,"回到脚下已有支撑的安全方块中心",edge);return;
+            }
+        }
+        // Several consecutive safe steps share one direction; only then rotate to a new sector.
+        double angle=((RunRecorder.progression(m)?j.heading+(progressionRoams++/3):j.heading++)*2.3999632297)%6.2831853;
         BlockPos aim=here.offset((int)(Math.cos(angle)*23),0,(int)(Math.sin(angle)*23));
-        if(tree){
+        boolean seekTree=trialRoutes(m)&&Workshop.usable(m,"log")==0&&Workshop.usable(m,"planks")<9
+            &&count(m,"stone_pickaxe")==0&&count(m,"iron_pickaxe")==0;
+        boolean scoreGround=trialField(m)&&Boolean.getBoolean("pilot.canopyTrial")&&Boolean.getBoolean("pilot.terrainScore")
+            &&Workshop.usable(m,"log")*4+Workshop.usable(m,"planks")<9&&count(m,"wooden_pickaxe")==0
+            &&count(m,"stone_pickaxe")==0&&count(m,"iron_pickaxe")==0;
+        if(scoreGround&&terrainNet==null)terrainNet=GroundScore.load(m);
+        var farCandidates=new ArrayList<GroundPoint>();var nearCandidates=new ArrayList<GroundPoint>();
+        if(tree||seekTree){
             var log=GateRoute.nearest(m,b->b.is(net.minecraft.tags.BlockTags.LOGS),4,Set.of());
-            if(log!=null&&log.distSqr(here)>16*16&&log.distSqr(here)<80*80)aim=log;
+            if(log!=null&&log.distSqr(here)>16*16&&log.distSqr(here)<80*80&&(!seekTree||recent.stream().noneMatch(last->last.distSqr(log)<144)))aim=log;
         }
         var grid=new Navigator.Terrain(m.level);
         var todo=new ArrayDeque<BlockPos>();var seen=new HashSet<BlockPos>();
         todo.add(here);seen.add(here);
-        BlockPos best=null;double score=Double.MAX_VALUE;
+        BlockPos best=null,nearBest=null;double score=Double.MAX_VALUE,nearScore=Double.MAX_VALUE;
+        boolean naturalProgression=RunRecorder.progression(m);
+        boolean aboveLeaves=trialRoutes(m)&&m.level.getBlockState(here.below()).is(net.minecraft.tags.BlockTags.LEAVES);
         while(!todo.isEmpty()&&seen.size()<1200){
             var q=todo.remove();
             if(q.distSqr(here)>49){
                 double cost=q.distSqr(aim);
                 for(var last:recent)if(q.distSqr(last)<144)cost+=500;
-                if(cost<score){score=cost;best=q;}
+                if(trialRoutes(m)){
+                    if(aboveLeaves&&!m.level.getBlockState(q.below()).is(net.minecraft.tags.BlockTags.LEAVES))cost-=380;
+                    if(aboveLeaves)cost+=16*(q.getY()-here.getY());
+                    if(recent.stream().anyMatch(last->q.distSqr(last)<9))cost+=5000;
+                }
+                if(scoreGround&&cost<5000&&grid.stand(q))farCandidates.add(new GroundPoint(q,cost));
+                if(cost<score&&(!trialRoutes(m)||cost<5000)){score=cost;best=q;}
+            }
+            if(naturalProgression&&q.distSqr(here)>=4&&q.distSqr(here)<=49&&grid.stand(q)
+                    &&recent.stream().noneMatch(last->q.distSqr(last)<(trialRoutes(m)?9:4))){
+                double cost=q.distSqr(aim)+4*Math.max(0,q.getY()-here.getY());
+                if(aboveLeaves){
+                    cost+=32*(q.getY()-here.getY());
+                    if(!m.level.getBlockState(q.below()).is(net.minecraft.tags.BlockTags.LEAVES))cost-=350;
+                }
+                if(scoreGround)nearCandidates.add(new GroundPoint(q,cost));
+                if(cost<nearScore){nearScore=cost;nearBest=q;}
             }
             for(var d:net.minecraft.core.Direction.Plane.HORIZONTAL){
                 var n=q.relative(d);
                 if(!grid.stand(n))n=grid.stand(n.above())?n.above():n.below();
                 if(!seen.contains(n)&&grid.stand(n)&&grid.transition(q,n)){todo.add(n);seen.add(n);}
             }
+        }
+        if(trialRoutes(m)){
+            if(nearBest!=null&&aboveLeaves&&nearScore<score){best=null;}
+            if(scoreGround){
+                if(best!=null)best=chooseGround(m,grid,farCandidates,best);
+                else if(nearBest!=null)nearBest=chooseGround(m,grid,nearCandidates,nearBest);
+            }
+            j.recorder.write(m,j,"route_scan",Map.of("visited",seen.size(),"onLeaves",aboveLeaves,"seekTree",seekTree,
+                "aim",aim.toShortString(),"target",best!=null?best.toShortString():nearBest!=null?nearBest.toShortString():"none",
+                "safeOrigin",grid.stand(here),"recent",recent.size()));
+        }
+        if(best==null&&naturalProgression){
+            if(nearBest==null)throw new IllegalStateException("自然探索：无已验证可达的新落脚点；不挖未知出口");
+            recent.addLast(here);if(recent.size()>12)recent.removeFirst();
+            start(m,"走向已确认的附近安全边缘",new Navigator(nearBest,.5));return;
         }
         if(best==null){
             double nearest=Double.MAX_VALUE;

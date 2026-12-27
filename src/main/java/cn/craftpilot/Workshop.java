@@ -431,7 +431,11 @@ final class Workshop implements RunStep {
             if(!m.level.getBlockState(pos).isAir() || !m.level.getBlockState(pos.above()).isAir()
                 || p.getBoundingBox().intersects(new AABB(pos)) || !m.level.getEntities(p,new AABB(pos),e->e.isAlive()).isEmpty())continue;
             var below=pos.below();var support=m.level.getBlockState(below);
-            if(!support.isFaceSturdy(m.level,below,Direction.UP) || support.hasBlockEntity())continue;
+            boolean naturalCanopy=RunRecorder.progression(m)&&Boolean.getBoolean("pilot.canopyTrial")
+                &&support.is(net.minecraft.tags.BlockTags.LEAVES)&&support.getFluidState().isEmpty()
+                &&support.isCollisionShapeFullBlock(m.level,below)&&!Atlas.forbidden(pos)&&!Atlas.forbidden(below)
+                &&new Navigator.Terrain(m.level).stand(pos)&&m.level.getBlockState(m.player.blockPosition().below()).is(net.minecraft.tags.BlockTags.LEAVES);
+            if((!support.isFaceSturdy(m.level,below,Direction.UP)&&!naturalCanopy) || support.hasBlockEntity())continue;
             var hit=trace(m,below,true);
             if(hit!=null)return hit;
         }
